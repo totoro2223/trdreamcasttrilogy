@@ -17,6 +17,11 @@ const CAMERA_LOOK_SETTINGS *Camera_GetLookSettings(bool on_surface);
 int16_t Camera_GetInterpolatedFOV(void);
 int32_t Camera_GetChaseSpeed(void);
 
+// Lara's head (and torso) turned toward g_Camera.item, bounds those of
+// that item; true when it is in reach.
+bool Camera_TurnHead(
+    const ITEM *item, const BOUNDS_16 *bounds, int32_t target_y);
+
 bool Camera_LOSCheck(GAME_VECTOR *start, GAME_VECTOR *target, int32_t shift);
 bool Camera_Collide(GAME_VECTOR *ideal, int32_t shift, bool y_first);
 

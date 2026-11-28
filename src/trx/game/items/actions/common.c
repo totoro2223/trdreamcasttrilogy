@@ -79,8 +79,22 @@ void ItemAction_RunWithFXBySlot(
     M_RunWithFX(trx_id, item, fx_type);
 }
 
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_flip_effect). TRX_DC_ASMOFF4 bit 16 turns
+// it off.
+extern uint32_t g_DC_AsmOff4;
+extern void dc_flip_effect(
+    int32_t (*get)(void), void (*run)(ITEM_ACTION_SLOT, ITEM *));
+#endif
+
 void ItemAction_RunActive(void)
 {
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 16) == 0) {
+        dc_flip_effect(Room_GetFlipEffect, ItemAction_RunBySlot);
+        return;
+    }
+#endif
     const int32_t flip_effect = Room_GetFlipEffect();
     if (flip_effect != -1) {
         ItemAction_RunBySlot(flip_effect, nullptr);

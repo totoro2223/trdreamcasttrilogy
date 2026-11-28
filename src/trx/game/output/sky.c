@@ -345,7 +345,64 @@ void Output_Sky_ObserveLevelUnload(void)
     OutputSource_Objects_RemoveMeshPolicy(&m_SkyboxMeshPolicy);
 }
 
+#if defined(__DREAMCAST__)
+static bool M_SkyDrawC(void);
+
+// In assembly (creature_sh4.S, dc_sky_draw): the calls in their order; what
+// takes a matrix or a colour by value stays here. TRX_DC_ASMOFF4 bit 65536
+// turns it off.
+extern int32_t dc_sky_draw(const uint32_t *c);
+extern uint32_t g_DC_AsmOff4;
+
+static void M_SkyPlace(const OBJECT *const skybox)
+{
+    Matrix_PushUnit();
+    Matrix_TranslateAbs32(g_ViewPos);
+    Matrix_Rot16(Anim_GetFrameRots(skybox->frame_base)[0]);
+}
+
+static void M_SkyFog(const OBJECT_MESH *const mesh)
+{
+    OutputSource_Sky_StageFogGradient(g_WMatrixPtr, mesh, Output_GetFogColor());
+}
+
+static void M_SkyMode(const int32_t on)
+{
+    DC_PVR_SetSkyMode(on != 0);
+}
+
 bool Output_Sky_Draw(void)
+{
+    if ((g_DC_AsmOff4 & 65536) != 0) {
+        return M_SkyDrawC();
+    }
+    const OBJECT *const skybox = Object_Get(O_SKYBOX);
+    const uint32_t c[17] = {
+        (uint32_t)&skybox->loaded,
+        g_Camera.underwater ? 1u : 0u,
+        (uint32_t)Output_Water_SetupAboveWater,
+        g_TRVersion == 4 ? 1u : 0u,
+        (uint32_t)M_StageLayers,
+        (uint32_t)M_SkyPlace,
+        (uint32_t)skybox,
+        (uint32_t)Output_GetSkyShade,
+        (uint32_t)Output_CalculateStaticLight,
+        (uint32_t)(int32_t)skybox->mesh_idx,
+        (uint32_t)Object_GetMesh,
+        g_TRVersion == 4 && m_FogGradient ? 1u : 0u,
+        (uint32_t)M_SkyFog,
+        (uint32_t)OutputSource_Objects_StageObjectMesh,
+        (uint32_t)M_SkyMode,
+        (uint32_t)SceneCompositor_Flush,
+        (uint32_t)Matrix_Pop,
+    };
+    return dc_sky_draw(c) != 0;
+}
+
+static bool M_SkyDrawC(void)
+#else
+bool Output_Sky_Draw(void)
+#endif
 {
     const OBJECT *const skybox = Object_Get(O_SKYBOX);
     if (!skybox->loaded) {

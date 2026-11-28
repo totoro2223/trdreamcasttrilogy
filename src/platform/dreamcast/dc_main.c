@@ -337,6 +337,9 @@ static int M_RunGame(int argc, char *argv[])
     // TRX_DC_ASMOFF).
     g_DC_AsmOff = 0;
     g_DC_AsmOff3 = 0;
+    g_DC_AsmOff4 = 0;
+    g_DC_AsmOff5 = 0;
+    g_DC_AsmOff6 = 0;
     // dc_turn, dc_sphere_touch and dc_bounds_collide stay in C: on a real console
     // the box collision in assembly killed Lara's first frame (build 1327).
     // The rigs (2097152) and what rides on them, the bone fuse (8388608) and
@@ -351,7 +354,12 @@ static int M_RunGame(int argc, char *argv[])
         unsigned mask = 0;
         unsigned mask2 = 0;
         unsigned mask3 = 0;
-        const int got = fscanf(asm_off, "%u %u %u", &mask, &mask2, &mask3);
+        unsigned mask4 = 0;
+        unsigned mask5 = 0;
+        unsigned mask6 = 0;
+        const int got = fscanf(
+            asm_off, "%u %u %u %u %u %u", &mask, &mask2, &mask3, &mask4,
+            &mask5, &mask6);
         if (got >= 1) {
             g_DC_AsmOff = mask;
         }
@@ -360,6 +368,15 @@ static int M_RunGame(int argc, char *argv[])
         }
         if (got >= 3) {
             g_DC_AsmOff3 = mask3;
+        }
+        if (got >= 4) {
+            g_DC_AsmOff4 = mask4;
+        }
+        if (got >= 5) {
+            g_DC_AsmOff5 = mask5;
+        }
+        if (got >= 6) {
+            g_DC_AsmOff6 = mask6;
         }
         fclose(asm_off);
     }
@@ -443,6 +460,11 @@ static int M_RunGame(int argc, char *argv[])
     if (nohud != nullptr) {
         g_DC_TestNoHud = 1;
         fclose(nohud);
+    }
+    FILE *const envtest = M_Open("ENVTEST.TXT");
+    if (envtest != nullptr) {
+        g_DC_TestEnv = 1;
+        fclose(envtest);
     }
     // A test disc that leaves the game after n frames (make_disc.sh's
     // TRX_DC_EXIT).

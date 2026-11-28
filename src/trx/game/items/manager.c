@@ -8,6 +8,7 @@
 #include <trx/core/utils.h>
 #include <trx/debug.h>
 #include <trx/game/const.h>
+#include <trx/game/camera.h>
 #include <trx/game/creature.h>
 #include <trx/game/game.h>
 #include <trx/game/game_buf.h>
@@ -29,6 +30,7 @@
     #include <platform/dreamcast/dc_probe.h>
 #endif
 
+#include <stddef.h>
 #include <string.h>
 
 // The map lives as long as the level does, so nothing in it is freed.
@@ -762,6 +764,15 @@ bool Item_IsFading(const ITEM *const item)
 #if defined(__DREAMCAST__)
 extern uint32_t g_DC_AsmOff2;
 static uint32_t m_ControlTick = 0;
+// In assembly (creature_sh4.S, dc_item_loop): the loop over the simulated
+// items below. TRX_DC_ASMOFF4 bit 256 turns it off; the N_CTRL probes are
+// taken by the C only.
+extern uint32_t g_DC_AsmOff4;
+extern void dc_item_loop(const uint32_t *b);
+_Static_assert(
+    offsetof(ITEM, object_id) % 4 == 0 && offsetof(ITEM, pos) % 4 == 0
+        && sizeof(OBJECT_ID) == 4 && offsetof(OBJECT, control_func) % 4 == 0,
+    "dc_item_loop");
 #endif
 
 void Item_Control(void)
@@ -794,6 +805,31 @@ void Item_Control(void)
 #endif
 
     int16_t item_num = Item_GetNextSimulated();
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 256) == 0) {
+        const ITEM *const lara = Lara_GetItem();
+        const uint32_t b[16] = {
+            (uint32_t)(int32_t)item_num,
+            (uint32_t)m_Items,
+            sizeof(ITEM),
+            offsetof(ITEM, next_simulated),
+            offsetof(ITEM, is_destroyed),
+            offsetof(ITEM, object_id),
+            offsetof(ITEM, ai_bits),
+            offsetof(ITEM, pos),
+            (uint32_t)Object_Get,
+            offsetof(OBJECT, control_func),
+            offsetof(OBJECT, intelligent),
+            (g_DC_AsmOff2 & 65536) == 0 ? 1u : 0u,
+            m_ControlTick,
+            lara != nullptr ? (uint32_t)&lara->pos : 0u,
+            (uint32_t)DC_World_Tag,
+            (uint32_t)DC_World_Yield,
+        };
+        dc_item_loop(b);
+        item_num = NO_ITEM;
+    }
+#endif
     while (item_num != NO_ITEM) {
         const ITEM *const item = Item_Get(item_num);
         const int16_t next = item->next_simulated;
@@ -835,6 +871,42 @@ void Item_Control(void)
 
     M_ControlFades();
     Carrier_AnimateDrops();
+#if defined(__DREAMCAST__) && defined(DC_EMIT_VERIFY)
+    {
+        // The world after each tick as a running hash (items, Lara's state,
+        // the camera): a demo run with the assembly and again without it
+        // (TRX_DC_ASMOFF4) logs the same values.
+        static uint32_t hash = 2166136261u;
+        static uint32_t ticks = 0;
+        for (int32_t i = 0; i < m_MaxUsedItemCount && m_Items != nullptr;
+             i++) {
+            const ITEM *const it = &m_Items[i];
+            if (it->is_destroyed) {
+                continue;
+            }
+            const int32_t v[] = {
+                it->pos.x,      it->pos.y,     it->pos.z,
+                it->rot.y,      it->room_num,  it->hit_points,
+                it->frame_num,  it->anim_num,  it->current_anim_state,
+                it->speed,      it->fall_speed,
+            };
+            for (size_t k = 0; k < sizeof(v) / sizeof(v[0]); k++) {
+                hash = (hash ^ (uint32_t)v[k]) * 16777619u;
+            }
+        }
+        const int32_t cam[] = {
+            g_Camera.pos.x, g_Camera.pos.y, g_Camera.pos.z,
+            g_Camera.target.x, g_Camera.target.y, g_Camera.target.z,
+        };
+        for (size_t k = 0; k < sizeof(cam) / sizeof(cam[0]); k++) {
+            hash = (hash ^ (uint32_t)cam[k]) * 16777619u;
+        }
+        if (++ticks % 100 == 0) {
+            LOG_WARNING(
+                "[world-hash] %u ticks: %08x", (unsigned)ticks, (unsigned)hash);
+        }
+    }
+#endif
 }
 
 void Item_Destroy(const int16_t item_num)

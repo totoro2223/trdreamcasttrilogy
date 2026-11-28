@@ -20,6 +20,9 @@
 #include <trx/game/random.h>
 #include <trx/game/rooms.h>
 #include <trx/version.h>
+#include <trx/core/log.h>
+
+#include <stddef.h>
 
 // TEMP: see platform/dreamcast/dc_probe.h
 #if defined(__DREAMCAST__)
@@ -345,10 +348,119 @@ static void M_DrawEquipmentMesh(
     Output_Water_PopLaraMesh();
 }
 
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_mesh): the C below is its reference.
+// TRX_DC_ASMOFF3 bit 536870912 turns it off. The probes inside the C
+// (L_WATER, L_JOINTS, L_MESH) are not taken by the assembly.
+extern uint32_t g_DC_AsmOff3;
+extern void dc_lara_mesh(const uint32_t *b);
+_Static_assert(
+    offsetof(OBJECT_MESH, center) == 4 && offsetof(OBJECT_MESH, radius) == 12
+        && sizeof(LARA_MESH) == 4 && sizeof(CLIP) == 4,
+    "OBJECT_MESH");
+_Static_assert(
+    offsetof(GAME_VECTOR, room_num) == 12 && sizeof(GAME_VECTOR) == 16,
+    "GAME_VECTOR");
+
+static void M_LMMul(
+    const MATRIX *const m, const int32_t *const in, int32_t *const out)
+{
+    const XYZ_32 r = Matrix_MulVec32_M(m, (XYZ_32) { in[0], in[1], in[2] });
+    out[0] = r.x;
+    out[1] = r.y;
+    out[2] = r.z;
+}
+
+    #if defined(DC_EMIT_VERIFY)
+// The assembly's centre and joint against the C's, from the matrix it drew
+// with (still on the stack while the water is told).
+static void M_LMCheck(
+    const char *const what, const int32_t mesh_num, const XYZ_32 got,
+    const bool joint)
+{
+    const OBJECT_MESH *const mesh = Lara_Mesh_Get(mesh_num);
+    XYZ_32 origin = joint ? (XYZ_32) {} : XYZ_32_From16(mesh->center);
+    if (!joint) {
+        switch (mesh_num) {
+        case LM_TORSO:
+        case LM_CALF_L:
+        case LM_CALF_R:
+        case LM_FOOT_L:
+        case LM_FOOT_R:
+            origin.y -= 24;
+            break;
+        case LM_HEAD:
+            origin.y -= 8;
+            break;
+        default:
+            break;
+        }
+    }
+    const XYZ_32 want = Matrix_MulVec32_M(g_WMatrixPtr, origin);
+    static uint32_t runs;
+    static uint32_t bad;
+    if ((want.x != got.x || want.y != got.y || want.z != got.z) && bad++ < 6) {
+        LOG_WARNING(
+            "[laramesh-verify] MISMATCH %s mesh %d: %d %d %d / %d %d %d", what,
+            mesh_num, got.x, got.y, got.z, want.x, want.y, want.z);
+    }
+    if (++runs % 20000 == 0) {
+        LOG_WARNING(
+            "[laramesh-verify] %u runs, %u bad", (unsigned)runs,
+            (unsigned)bad);
+    }
+}
+    #endif
+
+static void M_LMObserve(const int32_t mesh, const GAME_VECTOR *const pos)
+{
+    #if defined(DC_EMIT_VERIFY)
+    M_LMCheck("joint", mesh, pos->pos, true);
+    #endif
+    Output_Water_ObserveLaraMesh(mesh, *pos);
+}
+
+static void M_LMPush(
+    const int32_t mesh, const GAME_VECTOR *const pos, const int32_t radius)
+{
+    #if defined(DC_EMIT_VERIFY)
+    M_LMCheck("centre", mesh, pos->pos, false);
+    #endif
+    Output_Water_PushLaraMesh(mesh, *pos, radius);
+}
+#endif
+
 static void M_DrawLaraMesh(
     const ITEM *const item, const LARA_MESH mesh_num, const CLIP clip,
     const bool interpolated)
 {
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff3 & 536870912) == 0) {
+        const uint32_t b[19] = {
+            (uint32_t)item,
+            (uint32_t)mesh_num,
+            (uint32_t)clip,
+            interpolated ? 1u : 0u,
+            m_IsLara ? 1u : 0u,
+            (uint32_t)item->room_num,
+            (uint32_t)&g_WMatrixPtr,
+            (uint32_t)Item_IsMeshVisible,
+            (uint32_t)Lara_Mesh_Get,
+            (uint32_t)Matrix_Push,
+            (uint32_t)Matrix_Interpolate,
+            (uint32_t)Matrix_Pop,
+            (uint32_t)M_LMMul,
+            (uint32_t)M_LMObserve,
+            (uint32_t)M_LMPush,
+            (uint32_t)Lara_Joints_StashMatrix,
+            (uint32_t)Output_DrawObjectMesh,
+            (uint32_t)Lara_Joints_Draw,
+            (uint32_t)Output_Water_PopLaraMesh,
+        };
+        dc_lara_mesh(b);
+        return;
+    }
+#endif
     if (m_IsLara && !Item_IsMeshVisible(item, mesh_num)) {
         return;
     }

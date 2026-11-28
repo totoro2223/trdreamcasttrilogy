@@ -6,6 +6,17 @@
 #include <trx/game/rooms/geometry.h>
 #include <trx/version.h>
 
+#if defined(__DREAMCAST__)
+    #include <trx/core/log.h>
+
+    #include <stddef.h>
+    #include <string.h>
+extern uint32_t g_DC_AsmOff4;
+extern uint32_t g_DC_AsmOff5;
+extern uint32_t g_DC_AsmOff6;
+    #include <trx/game/camera.h>
+#endif
+
 // clang-format off
 #define M_CLIMB_SHIFT            70
 #define M_CLIMB_HANG             900
@@ -838,7 +849,29 @@ static bool M_CanHangDownLadder(ITEM *const item, const COLL_INFO *const coll)
     return result;
 }
 
-static void M_Hang(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+static int32_t M_CHCorner(ITEM *const item, COLL_INFO *const coll)
+{
+    return M_TryCornerShimmy(item, coll) ? 1 : 0;
+}
+
+static int32_t M_CHLedgeJump(ITEM *const item, COLL_INFO *const coll)
+{
+    return M_TestLedgeJump(item, coll) ? 1 : 0;
+}
+
+static int32_t M_CHBlocked(ITEM *const item, COLL_INFO *const coll)
+{
+    return M_IsDestinationBlocked(item, coll) ? 1 : 0;
+}
+
+static int32_t M_CHHangDown(ITEM *const item, COLL_INFO *const coll)
+{
+    return M_CanHangDownLadder(item, coll) ? 1 : 0;
+}
+#endif
+
+static void M_HangC(ITEM *const item, COLL_INFO *const coll)
 {
     if (M_TryCornerShimmy(item, coll)) {
         return;
@@ -903,7 +936,119 @@ static void M_Hang(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_Shimmy(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_hang). TRX_DC_ASMOFF6 bit 67108864 turns
+// it off.
+extern void dc_lara_col_hang(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_Hang(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 67108864u) != 0) {
+        M_HangC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[38] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        0,
+        (uint32_t)M_CHCorner,
+        (uint32_t)Lara_Col_HangTest,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_HANG)),
+        (uint32_t)&lara->climb_status,
+        (uint32_t)M_CHLedgeJump,
+        (uint32_t)&g_Input,
+        (uint32_t)(int32_t)(LS(LS_JUMP_UP)),
+        (uint32_t)(int32_t)(LS(LS_JUMP_BACK)),
+        (uint32_t)M_GetDestinationClearance,
+        (uint32_t)LARA_HEIGHT,
+        (uint32_t)M_CHBlocked,
+        (uint32_t)&coll->hit_static,
+        (uint32_t)(int32_t)(LS(LS_GYMNAST)),
+        (uint32_t)(int32_t)(LS(g_Config.gameplay.enable_fast_pull_up ? LS_FAST_PULL_UP : LS_PULL_UP)),
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)(LA(LA_REACH_TO_HANG)),
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_LF_HANG,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_LADDER_UP_HANGING)),
+        (uint32_t)&g_Config.gameplay.enable_crawling,
+        (uint32_t)(int32_t)(LS(LS_CLIMB_TO_CRAWL)),
+        (uint32_t)&item->required_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CROUCH_IDLE)),
+        (uint32_t)&lara->crouching,
+        (uint32_t)M_CHHangDown,
+        (uint32_t)(int32_t)(LA(LA_LADDER_DOWN_HANGING)),
+        (uint32_t)(int32_t)(LS(LS_SHIMMY_LEFT)),
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)STEPUP_HEIGHT,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)Lara_Col_GetInfo,
+    };
+    dc_lara_col_hang(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_HangC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colhang-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colhang-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_Hang M_HangC
+#endif
+
+static void M_ShimmyC(ITEM *const item, COLL_INFO *const coll)
 {
     const int32_t angle =
         item->current_anim_state == LS(LS_SHIMMY_LEFT) ? -DEG_90 : DEG_90;
@@ -913,7 +1058,122 @@ static void M_Shimmy(ITEM *const item, COLL_INFO *const coll)
     lara->move_angle = item->rot.y + angle;
 }
 
-static void M_StanceLadder(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_hang). TRX_DC_ASMOFF6 bit 67108864 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_Shimmy(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 67108864u) != 0) {
+        M_ShimmyC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[38] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        1,
+        (uint32_t)M_CHCorner,
+        (uint32_t)Lara_Col_HangTest,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_HANG)),
+        (uint32_t)&lara->climb_status,
+        (uint32_t)M_CHLedgeJump,
+        (uint32_t)&g_Input,
+        (uint32_t)(int32_t)(LS(LS_JUMP_UP)),
+        (uint32_t)(int32_t)(LS(LS_JUMP_BACK)),
+        (uint32_t)M_GetDestinationClearance,
+        (uint32_t)LARA_HEIGHT,
+        (uint32_t)M_CHBlocked,
+        (uint32_t)&coll->hit_static,
+        (uint32_t)(int32_t)(LS(LS_GYMNAST)),
+        (uint32_t)(int32_t)(LS(g_Config.gameplay.enable_fast_pull_up ? LS_FAST_PULL_UP : LS_PULL_UP)),
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)(LA(LA_REACH_TO_HANG)),
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_LF_HANG,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_LADDER_UP_HANGING)),
+        (uint32_t)&g_Config.gameplay.enable_crawling,
+        (uint32_t)(int32_t)(LS(LS_CLIMB_TO_CRAWL)),
+        (uint32_t)&item->required_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CROUCH_IDLE)),
+        (uint32_t)&lara->crouching,
+        (uint32_t)M_CHHangDown,
+        (uint32_t)(int32_t)(LA(LA_LADDER_DOWN_HANGING)),
+        (uint32_t)(int32_t)(LS(LS_SHIMMY_LEFT)),
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)STEPUP_HEIGHT,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)Lara_Col_GetInfo,
+    };
+    dc_lara_col_hang(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_ShimmyC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colshimmy-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colshimmy-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_Shimmy M_ShimmyC
+#endif
+
+#if defined(__DREAMCAST__)
+static int32_t M_SLRelease(ITEM *item);
+#endif
+
+static void M_StanceLadderC(ITEM *const item, COLL_INFO *const coll)
 {
     if (M_TestLadderRelease(item)
         || !Item_TestAnimEqual(item, LA(LA_LADDER_IDLE))) {
@@ -1023,7 +1283,115 @@ static void M_StanceLadder(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_SideLadder(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_stance_ladder). TRX_DC_ASMOFF6 bit 1073741824 turns
+// it off.
+extern void dc_lara_col_stance_ladder(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_StanceLadder(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 1073741824u) != 0) {
+        M_StanceLadderC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[22] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        (uint32_t)M_SLRelease,
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)(LA(LA_LADDER_IDLE)),
+        (uint32_t)&g_Input,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_PULL_UP)),
+        (uint32_t)(int32_t)(LS(LS_CLIMB_STANCE)),
+        (uint32_t)M_TestClimbUpPos,
+        (uint32_t)(int32_t)(M_CLIMB_WIDTH_RIGHT),
+        (uint32_t)(int32_t)(M_CLIMB_WIDTH_LEFT),
+        (uint32_t)&item->pos.y,
+        (uint32_t)(int32_t)(LS(LS_CLIMB_TO_CRAWL)),
+        (uint32_t)&item->required_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CROUCH_IDLE)),
+        (uint32_t)&lara->crouching,
+        (uint32_t)(int32_t)(LS(LS_CLIMBING)),
+        (uint32_t)(int32_t)(LS(LS_HANG)),
+        (uint32_t)M_TestClimbPos,
+        (uint32_t)(int32_t)(M_CLIMB_HEIGHT),
+        (uint32_t)(int32_t)(LS(LS_CLIMB_DOWN)),
+    };
+    dc_lara_col_stance_ladder(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_StanceLadderC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colstanceladder-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colstanceladder-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_StanceLadder M_StanceLadderC
+#endif
+
+#if defined(__DREAMCAST__)
+static int32_t M_SLRelease(ITEM *const item)
+{
+    return M_TestLadderRelease(item) ? 1 : 0;
+}
+
+static int32_t M_SLCorner(ITEM *const item, COLL_INFO *const coll)
+{
+    return M_TryLadderCorner(item, coll) ? 1 : 0;
+}
+#endif
+
+static void M_SideLadderC(ITEM *const item, COLL_INFO *const coll)
 {
     if (M_TestLadderRelease(item)) {
         return;
@@ -1081,7 +1449,108 @@ static void M_SideLadder(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_UpLadder(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+_Static_assert(sizeof(M_CLIMB_RESULT) == 4 && CLIMB_RESULT_POS == 1 && CLIMB_RESULT_NONE == 0 && offsetof(COLL_INFO, old_anim_state) == 112, "dc_lara_col_side_ladder");
+// In assembly (creature_sh4.S, dc_lara_col_side_ladder). TRX_DC_ASMOFF6 bit 134217728 turns
+// it off.
+extern void dc_lara_col_side_ladder(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_SideLadder(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 134217728u) != 0) {
+        M_SideLadderC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[26] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        (uint32_t)M_SLRelease,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CLIMB_LEFT)),
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)(int32_t)(M_CLIMB_WIDTH_LEFT),
+        (uint32_t)(int32_t)(M_CLIMB_WIDTH_RIGHT),
+        (uint32_t)M_TestClimbPos,
+        (uint32_t)(int32_t)(M_CLIMB_HEIGHT),
+        (uint32_t)&g_Input,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CLIMB_RIGHT)),
+        (uint32_t)(int32_t)(LS(LS_CLIMB_STANCE)),
+        (uint32_t)&item->pos.y,
+        (uint32_t)(int32_t)(LS(LS_HANG)),
+        (uint32_t)Item_Animate,
+        (uint32_t)&item->pos.x,
+        (uint32_t)&item->pos.z,
+        (uint32_t)M_SLCorner,
+        (uint32_t)&item->frame_num,
+        (uint32_t)&item->anim_num,
+        (uint32_t)Lara_Animate,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_LADDER_IDLE)),
+    };
+    dc_lara_col_side_ladder(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_SideLadderC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colsideladder-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colsideladder-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_SideLadder M_SideLadderC
+#endif
+
+static void M_UpLadderC(ITEM *const item, COLL_INFO *const coll)
 {
     if (M_TestLadderRelease(item)
         || !Item_TestAnimEqual(item, LA(LA_LADDER_UP))) {
@@ -1148,7 +1617,106 @@ static void M_UpLadder(ITEM *const item, COLL_INFO *const coll)
     item->pos.y -= yshift;
 }
 
-static void M_DownLadder(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+_Static_assert(CLIMB_RESULT_NEG == -1 && CLIMB_RESULT_CRAWL == -2, "dc_lara_col_up_ladder");
+// In assembly (creature_sh4.S, dc_lara_col_up_ladder). TRX_DC_ASMOFF6 bit 536870912 turns
+// it off.
+extern void dc_lara_col_up_ladder(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_UpLadder(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 536870912u) != 0) {
+        M_UpLadderC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[24] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        (uint32_t)M_SLRelease,
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)(LA(LA_LADDER_UP)),
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)Item_TestFrameRange,
+        (uint32_t)M_LF_CLIMB_L_SHIFT_START,
+        (uint32_t)M_LF_CLIMB_L_SHIFT_END,
+        (uint32_t)M_LF_CLIMB_R_SHIFT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)M_TestClimbUpPos,
+        (uint32_t)(int32_t)(M_CLIMB_WIDTH_RIGHT),
+        (uint32_t)(int32_t)(M_CLIMB_WIDTH_LEFT),
+        (uint32_t)&g_Input,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CLIMB_STANCE)),
+        (uint32_t)Lara_Animate,
+        (uint32_t)(int32_t)(LS(LS_PULL_UP)),
+        (uint32_t)(int32_t)(LS(LS_CLIMB_TO_CRAWL)),
+        (uint32_t)&item->required_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CROUCH_IDLE)),
+        (uint32_t)&lara->crouching,
+        (uint32_t)(int32_t)(LS(LS_CLIMBING)),
+    };
+    dc_lara_col_up_ladder(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_UpLadderC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colupladder-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colupladder-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_UpLadder M_UpLadderC
+#endif
+
+static void M_DownLadderC(ITEM *const item, COLL_INFO *const coll)
 {
     if (M_TestLadderRelease(item)
         || !Item_TestAnimEqual(item, LA(LA_LADDER_DOWN))) {
@@ -1221,7 +1789,105 @@ static void M_DownLadder(ITEM *const item, COLL_INFO *const coll)
     item->pos.y -= yshift;
 }
 
-static void M_ShimmyCorner(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_down_ladder). TRX_DC_ASMOFF6 bit 268435456 turns
+// it off.
+extern void dc_lara_col_down_ladder(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_DownLadder(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 268435456u) != 0) {
+        M_DownLadderC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[24] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        (uint32_t)M_SLRelease,
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)(LA(LA_LADDER_DOWN)),
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)Item_TestFrameRange,
+        (uint32_t)M_LF_CLIMB_L_SHIFT_START,
+        (uint32_t)M_LF_CLIMB_L_SHIFT_END,
+        (uint32_t)M_LF_CLIMB_R_SHIFT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)M_TestClimbPos,
+        (uint32_t)(int32_t)(M_CLIMB_WIDTH_RIGHT),
+        (uint32_t)(int32_t)(M_CLIMB_WIDTH_LEFT),
+        (uint32_t)(int32_t)(M_CLIMB_HEIGHT),
+        (uint32_t)&g_Input,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CLIMB_STANCE)),
+        (uint32_t)Lara_Animate,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_LADDER_IDLE)),
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)(LS(LS_HANG)),
+        (uint32_t)(int32_t)(LS(LS_CLIMB_DOWN)),
+    };
+    dc_lara_col_down_ladder(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_DownLadderC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[coldownladder-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[coldownladder-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_DownLadder M_DownLadderC
+#endif
+
+static void M_ShimmyCornerC(ITEM *const item, COLL_INFO *const coll)
 {
     LARA_INFO *const lara = Lara_GetLaraInfo();
     lara->move_angle = item->rot.y;
@@ -1232,6 +1898,117 @@ static void M_ShimmyCorner(ITEM *const item, COLL_INFO *const coll)
     coll->slopes_are_pits = 1;
     Lara_Col_GetInfo(item, coll);
 }
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_hang). TRX_DC_ASMOFF6 bit 67108864 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_ShimmyCorner(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 67108864u) != 0) {
+        M_ShimmyCornerC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[38] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        2,
+        (uint32_t)M_CHCorner,
+        (uint32_t)Lara_Col_HangTest,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_HANG)),
+        (uint32_t)&lara->climb_status,
+        (uint32_t)M_CHLedgeJump,
+        (uint32_t)&g_Input,
+        (uint32_t)(int32_t)(LS(LS_JUMP_UP)),
+        (uint32_t)(int32_t)(LS(LS_JUMP_BACK)),
+        (uint32_t)M_GetDestinationClearance,
+        (uint32_t)LARA_HEIGHT,
+        (uint32_t)M_CHBlocked,
+        (uint32_t)&coll->hit_static,
+        (uint32_t)(int32_t)(LS(LS_GYMNAST)),
+        (uint32_t)(int32_t)(LS(g_Config.gameplay.enable_fast_pull_up ? LS_FAST_PULL_UP : LS_PULL_UP)),
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)(LA(LA_REACH_TO_HANG)),
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_LF_HANG,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_LADDER_UP_HANGING)),
+        (uint32_t)&g_Config.gameplay.enable_crawling,
+        (uint32_t)(int32_t)(LS(LS_CLIMB_TO_CRAWL)),
+        (uint32_t)&item->required_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CROUCH_IDLE)),
+        (uint32_t)&lara->crouching,
+        (uint32_t)M_CHHangDown,
+        (uint32_t)(int32_t)(LA(LA_LADDER_DOWN_HANGING)),
+        (uint32_t)(int32_t)(LS(LS_SHIMMY_LEFT)),
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)STEPUP_HEIGHT,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)Lara_Col_GetInfo,
+    };
+    dc_lara_col_hang(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_ShimmyCornerC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colshimmycorner-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colshimmycorner-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_ShimmyCorner M_ShimmyCornerC
+#endif
 
 // Returns true when the tested hang position is invalid and Lara was
 // snapped back to where she was.

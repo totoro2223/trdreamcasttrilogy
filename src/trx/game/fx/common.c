@@ -27,8 +27,24 @@ void FX_NewFrame(void)
     }
 }
 
+#if defined(__DREAMCAST__)
+    #include <stddef.h>
+// In assembly (creature_sh4.S, dc_call_each). TRX_DC_ASMOFF4 bit 8 turns it
+// off.
+extern uint32_t g_DC_AsmOff4;
+extern void dc_call_each(const void *const *list, int32_t count, int32_t off);
+#endif
+
 void FX_Control(void)
 {
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 8) == 0) {
+        dc_call_each(
+            (const void *const *)m_Modules, m_ModuleCount,
+            offsetof(FX_MODULE, control_func));
+        return;
+    }
+#endif
     for (int32_t i = 0; i < m_ModuleCount; i++) {
         if (m_Modules[i]->control_func != nullptr) {
             m_Modules[i]->control_func();
@@ -38,6 +54,14 @@ void FX_Control(void)
 
 void FX_Draw(void)
 {
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 8) == 0) {
+        dc_call_each(
+            (const void *const *)m_Modules, m_ModuleCount,
+            offsetof(FX_MODULE, draw_func));
+        return;
+    }
+#endif
     for (int32_t i = 0; i < m_ModuleCount; i++) {
         if (m_Modules[i]->draw_func != nullptr) {
             m_Modules[i]->draw_func();

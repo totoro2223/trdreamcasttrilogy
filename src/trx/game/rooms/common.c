@@ -15,7 +15,9 @@
 #include <trx/game/sound/common.h>
 #include <trx/version.h>
 
+#include <stddef.h>
 #include <string.h>
+#include <trx/core/log.h>
 
 #define M_OUTSIDE_TABLE_STEP_SHIFT 2
 #define M_OUTSIDE_TABLE_STEP (1 << M_OUTSIDE_TABLE_STEP_SHIFT)
@@ -336,7 +338,7 @@ void Room_BuildOutsideTable(void)
     Memory_FreePointer(&full_table);
 }
 
-int32_t Room_GetOutsideStatus(
+static int32_t M_GetOutsideStatusC(
     const XYZ_32 pos, int16_t *const out_room_num,
     int16_t *const out_bbox_room_num)
 {
@@ -438,6 +440,80 @@ int32_t Room_GetOutsideStatus(
     }
 
     return -2;
+}
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_outside_status): the grid, the candidates
+// and their boxes; the floor and ceiling read in C. TRX_DC_ASMOFF4 bit 128
+// turns it off.
+extern uint32_t g_DC_AsmOff4;
+extern int32_t dc_outside_status(const uint32_t *b);
+_Static_assert(
+    offsetof(ROOM, min_floor) == offsetof(ROOM, pos) + 12
+        && offsetof(ROOM, max_ceiling) == offsetof(ROOM, pos) + 16
+        && offsetof(ROOM, size.z) == offsetof(ROOM, pos) + 20
+        && offsetof(ROOM, size.x) == offsetof(ROOM, pos) + 22
+        && offsetof(ROOM, pos) % 4 == 0 && M_OUTSIDE_TABLE_BLOCK_SHIFT == 12,
+    "ROOM for dc_outside_status");
+
+static void M_OSHC(
+    const int32_t *const p, const int32_t room_num, int32_t *const out)
+{
+    const XYZ_32 pos = { p[0], p[1], p[2] };
+    int16_t rn = room_num;
+    const SECTOR *const sector = Room_GetSector(pos, &rn);
+    out[0] = Room_GetHeight(sector, pos);
+    out[1] = Room_GetCeiling(sector, pos);
+}
+#endif
+
+int32_t Room_GetOutsideStatus(
+    const XYZ_32 pos, int16_t *const out_room_num,
+    int16_t *const out_bbox_room_num)
+{
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 128) == 0) {
+        const int32_t p[3] = { pos.x, pos.y, pos.z };
+        const uint32_t b[14] = {
+            (uint32_t)p,
+            (uint32_t)out_room_num,
+            (uint32_t)out_bbox_room_num,
+            (uint32_t)m_OutsideRoomTable,
+            (uint32_t)m_OutsideRoomOffsets,
+            (uint32_t)m_OutsideGridX,
+            (uint32_t)m_OutsideGridZ,
+            (uint32_t)m_OutsideOriginCellX,
+            (uint32_t)m_OutsideOriginCellZ,
+            (uint32_t)Room_Get,
+            (uint32_t)M_OSHC,
+            offsetof(ROOM, pos),
+            offsetof(ROOM, flags.underwater),
+            offsetof(ROOM, flags.wind),
+        };
+        const int32_t got = dc_outside_status(b);
+    #if defined(DC_EMIT_VERIFY)
+        int16_t room_a = NO_ROOM;
+        int16_t bbox_a = NO_ROOM;
+        const int32_t want = M_GetOutsideStatusC(pos, &room_a, &bbox_a);
+        static uint32_t runs;
+        static uint32_t bad;
+        if ((want != got
+             || (out_room_num != nullptr && *out_room_num != room_a)
+             || (out_bbox_room_num != nullptr
+                 && *out_bbox_room_num != bbox_a))
+            && bad++ < 6) {
+            LOG_WARNING("[outside-verify] MISMATCH %d/%d", got, want);
+        }
+        if (++runs % 20000 == 0) {
+            LOG_WARNING(
+                "[outside-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    #endif
+        return got;
+    }
+#endif
+    return M_GetOutsideStatusC(pos, out_room_num, out_bbox_room_num);
 }
 
 int32_t Room_GetIndex(const ROOM *const room)

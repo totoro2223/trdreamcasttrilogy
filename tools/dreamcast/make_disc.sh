@@ -120,6 +120,11 @@ fi
 if [ -n "${TRX_DC_NOHUD:-}" ]; then
   echo 1 > "$STAGE/NOHUD.TXT"
 fi
+if [ -n "${TRX_DC_ENVTEST:-}" ]; then
+  # The reflections on, for a verify build to check them (the game has them
+  # off).
+  echo 1 > "$STAGE/ENVTEST.TXT"
+fi
 if [ -n "${TRX_DC_FIRE:-}" ]; then
   # The pistols smoke every n frames (a test of the smoke's cost).
   echo "$TRX_DC_FIRE" > "$STAGE/FIRE.TXT"
@@ -179,12 +184,12 @@ if [ -n "${TRX_DC_FOG:-}" ]; then
   echo "$TRX_DC_FOG" > "$STAGE/FOG.TXT"
   echo "fog $TRX_DC_FOG"
 fi
-if [ -n "${TRX_DC_ASMOFF:-}${TRX_DC_ASMOFF2:-}${TRX_DC_ASMOFF3:-}" ]; then
+if [ -n "${TRX_DC_ASMOFF:-}${TRX_DC_ASMOFF2:-}${TRX_DC_ASMOFF3:-}${TRX_DC_ASMOFF4:-}${TRX_DC_ASMOFF5:-}${TRX_DC_ASMOFF6:-}" ]; then
   # Assembly routines left out (dc_mode.h, g_DC_AsmOff), a bit each. With only
   # the third mask given, the second keeps the game's own default (dc_main.c).
   DEF2=0
-  [ -n "${TRX_DC_ASMOFF3:-}" ] && DEF2=27302912
-  echo "${TRX_DC_ASMOFF:-0} ${TRX_DC_ASMOFF2:-$DEF2} ${TRX_DC_ASMOFF3:-0}" > "$STAGE/ASMOFF.TXT"
+  [ -n "${TRX_DC_ASMOFF3:-}${TRX_DC_ASMOFF4:-}${TRX_DC_ASMOFF5:-}${TRX_DC_ASMOFF6:-}" ] && DEF2=27302912
+  echo "${TRX_DC_ASMOFF:-0} ${TRX_DC_ASMOFF2:-$DEF2} ${TRX_DC_ASMOFF3:-0} ${TRX_DC_ASMOFF4:-0} ${TRX_DC_ASMOFF5:-0} ${TRX_DC_ASMOFF6:-0}" > "$STAGE/ASMOFF.TXT"
 fi
 if [ -n "${TRX_DC_SNOW:-}" ]; then
   # A test disc that caps the weather particles (dc_main.c, SNOW.TXT).

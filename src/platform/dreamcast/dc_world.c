@@ -86,6 +86,10 @@ static const void *m_MarkSite = nullptr;
 
 static void M_Mark(const void *const site)
 {
+#if !defined(TRX_DC_PROBES)
+    // The holds are a probe: two timer reads per yield otherwise.
+    return;
+#endif
     const uint64_t now = timer_us_gettime64();
     const uint32_t span = (uint32_t)(now - m_MarkUs);
     if (m_MarkUs != 0 && span > 4000) {
@@ -106,6 +110,9 @@ static void M_Mark(const void *const site)
 
 static void M_MarkDone(const void *const site)
 {
+#if !defined(TRX_DC_PROBES)
+    return;
+#endif
     m_MarkUs = timer_us_gettime64();
     m_MarkSite = site;
 }

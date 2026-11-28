@@ -4,7 +4,19 @@
 #include <trx/game/lara.h>
 #include <trx/game/lara/util.h>
 #include <trx/game/rooms.h>
+#include <trx/game/sound.h>
 #include <trx/version.h>
+
+#if defined(__DREAMCAST__)
+    #include <trx/core/log.h>
+
+    #include <stddef.h>
+    #include <string.h>
+extern uint32_t g_DC_AsmOff4;
+extern uint32_t g_DC_AsmOff5;
+extern uint32_t g_DC_AsmOff6;
+    #include <trx/game/camera.h>
+#endif
 
 #define M_HEIGHT_SURF 700
 #define M_DEFLECT_PITCH (g_TRVersion >= 3 ? 45 * DEG_1 : 35 * DEG_1)
@@ -197,7 +209,31 @@ static void M_CommonSurface(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_ForwardSurface(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+static void M_SUInfo(ITEM *const item, COLL_INFO *const coll, const int32_t height)
+{
+    XYZ_32 coll_pos = item->pos;
+    coll_pos.y += M_HEIGHT_SURF;
+    Collide_GetCollisionInfo(coll, coll_pos, item->room_num, height);
+}
+
+static int32_t M_SUWater(const ITEM *const item)
+{
+    return Room_GetWaterHeight(item->pos, item->room_num);
+}
+
+static int32_t M_SUStepOut(ITEM *const item, COLL_INFO *const coll)
+{
+    return M_TestWaterStepOut(item, coll) ? 1 : 0;
+}
+
+static int32_t M_SUClimbOut(ITEM *const item, COLL_INFO *const coll)
+{
+    return M_TestWaterClimbOut(item, coll) ? 1 : 0;
+}
+#endif
+
+static void M_ForwardSurfaceC(ITEM *const item, COLL_INFO *const coll)
 {
     LARA_INFO *const lara = Lara_GetLaraInfo();
     lara->move_angle = item->rot.y;
@@ -208,7 +244,112 @@ static void M_ForwardSurface(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_SideBackSurface(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+_Static_assert(HT_BIG_SLOPE == 2 && HT_DIAGONAL == 3 && M_HEIGHT_SURF == 700 && offsetof(COLL_INFO, side_mid.type) == 8, "dc_lara_col_surf");
+// In assembly (creature_sh4.S, dc_lara_col_surf). TRX_DC_ASMOFF6 bit 2 turns
+// it off.
+extern void dc_lara_col_surf(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_ForwardSurface(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 2u) != 0) {
+        M_ForwardSurfaceC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[30] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        0,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&coll->bad_neg,
+        (uint32_t)(-STEPUP_HEIGHT),
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)LS(LS_SURF_BACK),
+        (uint32_t)(int32_t)LS(LS_SURF_LEFT),
+        (uint32_t)(int32_t)LS(LS_SURF_RIGHT),
+        (uint32_t)&coll->facing,
+        (uint32_t)&g_Config.gameplay.enable_wading,
+        (uint32_t)M_SUInfo,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&item->pos,
+        (uint32_t)&coll->old_pos,
+        (uint32_t)M_SUWater,
+        (uint32_t)(int32_t)LS(LS_DIVE),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)LS(LS_SWIM),
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)LA(LA_ONWATER_DIVE),
+        (uint32_t)&item->rot.x,
+        (uint32_t)&lara->water_status,
+        (uint32_t)LWS_UNDERWATER,
+        (uint32_t)M_SUStepOut,
+        (uint32_t)M_SUClimbOut,
+    };
+    dc_lara_col_surf(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_ForwardSurfaceC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colsurffwd-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colsurffwd-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_ForwardSurface M_ForwardSurfaceC
+#endif
+
+static void M_SideBackSurfaceC(ITEM *const item, COLL_INFO *const coll)
 {
     int32_t angle = 0;
     switch (LS_U(item->current_anim_state)) {
@@ -230,7 +371,119 @@ static void M_SideBackSurface(ITEM *const item, COLL_INFO *const coll)
     M_CommonSurface(item, coll);
 }
 
-static void M_Swim(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_surf). TRX_DC_ASMOFF6 bit 2 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_SideBackSurface(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 2u) != 0) {
+        M_SideBackSurfaceC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[30] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        1,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&coll->bad_neg,
+        (uint32_t)(-STEPUP_HEIGHT),
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)LS(LS_SURF_BACK),
+        (uint32_t)(int32_t)LS(LS_SURF_LEFT),
+        (uint32_t)(int32_t)LS(LS_SURF_RIGHT),
+        (uint32_t)&coll->facing,
+        (uint32_t)&g_Config.gameplay.enable_wading,
+        (uint32_t)M_SUInfo,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&item->pos,
+        (uint32_t)&coll->old_pos,
+        (uint32_t)M_SUWater,
+        (uint32_t)(int32_t)LS(LS_DIVE),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)LS(LS_SWIM),
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)LA(LA_ONWATER_DIVE),
+        (uint32_t)&item->rot.x,
+        (uint32_t)&lara->water_status,
+        (uint32_t)LWS_UNDERWATER,
+        (uint32_t)M_SUStepOut,
+        (uint32_t)M_SUClimbOut,
+    };
+    dc_lara_col_surf(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_SideBackSurfaceC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colsurfside-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colsurfside-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_SideBackSurface M_SideBackSurfaceC
+#endif
+
+#if defined(__DREAMCAST__)
+static void M_CSInfo(ITEM *const item, COLL_INFO *const coll, const int32_t height)
+{
+    XYZ_32 coll_pos = item->pos;
+    coll_pos.y += height / 2;
+    Collide_GetCollisionInfo(coll, coll_pos, item->room_num, height);
+}
+#endif
+
+static void M_SwimC(ITEM *const item, COLL_INFO *const coll)
 {
     LARA_INFO *const lara = Lara_GetLaraInfo();
     if (item->rot.x < -DEG_90 || item->rot.x > DEG_90) {
@@ -304,7 +557,104 @@ static void M_Swim(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_UWDeath(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+_Static_assert(COLL_FRONT == 1 && COLL_LEFT == 2 && COLL_RIGHT == 4 && COLL_TOP == 8 && COLL_TOP_FRONT == 16 && COLL_CLAMP == 32 && W2V_SHIFT == 14, "dc_lara_col_swim");
+// In assembly (creature_sh4.S, dc_lara_col_swim). TRX_DC_ASMOFF6 bit 1 turns
+// it off.
+extern void dc_lara_col_swim(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_Swim(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 1u) != 0) {
+        M_SwimC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[22] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        (uint32_t)&item->rot.x,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&coll->facing,
+        (uint32_t)&g_Config.gameplay.enable_wading,
+        (uint32_t)Math_Sin,
+        (uint32_t)LARA_HEIGHT,
+        (uint32_t)M_CSInfo,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)M_DEFLECT_PITCH,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&item->pos,
+        (uint32_t)&coll->old_pos,
+        (uint32_t)Lara_Col_AlignToFloor,
+        (uint32_t)&lara->water_status,
+        (uint32_t)LWS_CHEAT,
+        (uint32_t)&lara->extra_anim,
+        (uint32_t)M_TestWaterDepth,
+        (uint32_t)&coll->bad_neg,
+    };
+    dc_lara_col_swim(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_SwimC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colswim-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colswim-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_Swim M_SwimC
+#endif
+
+static void M_UWDeathC(ITEM *const item, COLL_INFO *const coll)
 {
     LARA_INFO *const lara = Lara_GetLaraInfo();
     lara->air = -1;
@@ -316,6 +666,105 @@ static void M_UWDeath(ITEM *const item, COLL_INFO *const coll)
     }
     M_Swim(item, coll);
 }
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_death). TRX_DC_ASMOFF6 bit 1024 turns
+// it off.
+extern void dc_lara_col_death(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_UWDeath(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 1024u) != 0) {
+        M_UWDeathC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[25] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        1,
+        (uint32_t)(int32_t)g_TRVersion,
+        (uint32_t)Sound_StopEffect,
+        (uint32_t)SFX_LARA_FALL,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)STEPUP_HEIGHT,
+        (uint32_t)(LARA_RADIUS * 4),
+        (uint32_t)Lara_Col_GetInfo,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)Lara_Col_AlignToFloor,
+        (uint32_t)&item->hit_points,
+        (uint32_t)&lara->air,
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)LA(LA_SPIKE_DEATH),
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_HANDS_BUSY,
+        (uint32_t)M_SUWater,
+        (uint32_t)NO_HEIGHT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)M_Swim,
+    };
+    dc_lara_col_death(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_UWDeathC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[coluwdeath-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[coluwdeath-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_UWDeath M_UWDeathC
+#endif
 
 // clang-format off
 REGISTER_LARA_COL(LS_SURF_SWIM,  M_ForwardSurface)

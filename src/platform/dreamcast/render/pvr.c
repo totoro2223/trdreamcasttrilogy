@@ -2371,9 +2371,45 @@ static pvr_ptr_t M_CurrentHalfPage(void)
     return M_GetHalfPage(m_Page);
 }
 
+// In assembly (inst_sh4.S, dc_pvr_set_state). TRX_DC_ASMOFF4 bit 4096 turns
+// it off.
+extern void dc_pvr_set_state(
+    int32_t blend, int32_t page, int32_t depth, const uint32_t *ctx);
+extern uint32_t g_DC_AsmOff4;
+_Static_assert(
+    sizeof(DC_BLEND) == 4 && sizeof(m_PtVariant) == 4
+        && sizeof(m_Pages.count) == 4,
+    "dc_pvr_set_state");
+static const uint32_t m_SetStateCtx[20] = {
+    (uint32_t)&m_Blend,
+    (uint32_t)&m_Page,
+    (uint32_t)&m_DepthTest,
+    (uint32_t)&m_Current,
+    (uint32_t)&m_StateDirty,
+    (uint32_t)&m_PtVariant,
+    (uint32_t)&m_Capture.valid,
+    (uint32_t)&m_LoadingText,
+    (uint32_t)&m_Picture,
+    (uint32_t)&m_Video,
+    (uint32_t)&m_ShadowMap,
+    (uint32_t)&m_EnvMap,
+    (uint32_t)&m_Pages.count,
+    (uint32_t)m_Pages.ptr,
+    (uint32_t)m_Lists,
+    sizeof(M_LIST),
+    DC_BLEND_PUNCH,
+    DC_BLEND_PUNCH_SHADE,
+    DC_BLEND_ALPHA,
+    DC_BLEND_OPAQUE,
+};
+
 void DC_PVR_SetState(
     DC_BLEND blend, const int32_t page, const bool depth_test)
 {
+    if ((g_DC_AsmOff4 & 4096) == 0) {
+        dc_pvr_set_state(blend, page, depth_test ? 1 : 0, m_SetStateCtx);
+        return;
+    }
     if (blend == DC_BLEND_PUNCH && m_PtVariant == 3) {
         blend = DC_BLEND_ALPHA;
     }

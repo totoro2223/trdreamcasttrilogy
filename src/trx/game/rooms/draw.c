@@ -326,7 +326,7 @@ static bool M_PointHiddenAll(const ROOM *const room, const XYZ_32 *const point)
 // it shows only through its portals that face away from the camera (the ways
 // in from the rooms nearer), so each of those, within its window. A portal
 // part behind the camera might show anything.
-static bool M_RoomHidden(
+static bool M_RoomHiddenC(
     const ROOM *const room, const MATRIX *const m,
     const OUTPUT_ROOM_BIND *const bind)
 {
@@ -376,6 +376,108 @@ static bool M_RoomHidden(
     return tested > 0;
 }
 
+// In assembly (inst_sh4.S, dc_room_hidden); 2 back when the room's matrix
+// has an entry past 32 bits, for the C. TRX_DC_ASMOFF4 bit 1 turns it off.
+extern int32_t dc_room_hidden(const uint32_t *b);
+_Static_assert(
+    offsetof(PORTALS, portal) == 2 && sizeof(PORTAL) == 56
+        && offsetof(PORTAL, vertex) == 8,
+    "dc_room_hidden");
+extern uint32_t g_DC_AsmOff4;
+
+static int32_t M_RHFaces(const ROOM *const room, const PORTAL *const portal)
+{
+    return M_PortalFacesCamera(room, portal) ? 1 : 0;
+}
+
+#if defined(DC_EMIT_VERIFY)
+// The corners the assembly tested, kept to compare on a mismatch.
+static float m_RHSeen[8][4][3];
+static int32_t m_RHSeenN;
+
+static bool M_RHHidden(
+    const float v[4][3], const int32_t left, const int32_t top,
+    const int32_t right, const int32_t bottom)
+{
+    if (m_RHSeenN < 8) {
+        memcpy(m_RHSeen[m_RHSeenN], v, sizeof(m_RHSeen[0]));
+    }
+    m_RHSeenN++;
+    return DC_Occl_PortalHidden(v, left, top, right, bottom);
+}
+#endif
+
+static bool M_RoomHidden(
+    const ROOM *const room, const MATRIX *const m,
+    const OUTPUT_ROOM_BIND *const bind)
+{
+    if ((g_DC_AsmOff4 & 1) != 0) {
+        return M_RoomHiddenC(room, m, bind);
+    }
+    const uint32_t b[9] = {
+        (uint32_t)room->portals,
+        (uint32_t)m,
+        (uint32_t)room,
+        (uint32_t)(int32_t)bind->bound_left,
+        (uint32_t)(int32_t)bind->bound_top,
+        (uint32_t)(int32_t)bind->bound_right,
+        (uint32_t)(int32_t)bind->bound_bottom,
+        (uint32_t)M_RHFaces,
+#if defined(DC_EMIT_VERIFY)
+        (uint32_t)M_RHHidden,
+#else
+        (uint32_t)DC_Occl_PortalHidden,
+#endif
+    };
+#if defined(DC_EMIT_VERIFY)
+    m_RHSeenN = 0;
+#endif
+    const int32_t got = dc_room_hidden(b);
+    if (got == 2) {
+        return M_RoomHiddenC(room, m, bind);
+    }
+#if defined(DC_EMIT_VERIFY)
+    static uint32_t runs;
+    static uint32_t bad;
+    const bool want = M_RoomHiddenC(room, m, bind);
+    if (want != (got != 0) && bad++ < 6) {
+        LOG_WARNING(
+            "[roomhidden-verify] MISMATCH %d/%d, %d tested by the asm", got,
+            want, m_RHSeenN);
+        // The C's corners for the portals it tests, against the assembly's.
+        const int64_t *const mi = &m->_00;
+        int32_t k = 0;
+        for (int32_t i = 0; i < room->portals->count && k < 8; i++) {
+            const PORTAL *const portal = &room->portals->portal[i];
+            if (M_PortalFacesCamera(room, portal)) {
+                continue;
+            }
+            for (int32_t c = 0; c < 4; c++) {
+                float w[3];
+                for (int32_t r = 0; r < 3; r++) {
+                    w[r] = portal->vertex[c].x * (float)mi[r * 4]
+                        + portal->vertex[c].y * (float)mi[r * 4 + 1]
+                        + portal->vertex[c].z * (float)mi[r * 4 + 2]
+                        + (float)mi[r * 4 + 3];
+                }
+                LOG_WARNING(
+                    "[roomhidden-verify]  portal %d corner %d C %g %g %g asm "
+                    "%g %g %g",
+                    i, c, w[0], w[1], w[2], m_RHSeen[k][c][0],
+                    m_RHSeen[k][c][1], m_RHSeen[k][c][2]);
+            }
+            k++;
+        }
+    }
+    if (++runs % 2000 == 0) {
+        LOG_WARNING(
+            "[roomhidden-verify] %u runs, %u bad", (unsigned)runs,
+            (unsigned)bad);
+    }
+#endif
+    return got != 0;
+}
+
 // How many portals from the camera a room may be and still paint the
 // occlusion buffer: the near rooms hide most, and the far ones cost as much.
 #define M_OCC_PAINT_DEPTH 2
@@ -385,11 +487,242 @@ static bool M_RoomHidden(
 // shows paints its big opaque faces into the occlusion buffer, and a room
 // whose window (its bounds) lies wholly behind what is painted there is not
 // drawn, nor walked through. The list stays as it is, for what else reads it.
-static void M_FindOccluded(const int16_t camera_room)
+static uint32_t m_OccStamp = 0;
+static uint32_t m_OccQueued[MAX_ROOMS];
+static uint8_t m_OccDepth[MAX_ROOMS];
+static int16_t m_OccCamera;
+
+// A room taken off the walk's queue: hidden (nothing more), or shown and,
+// near enough, painted into the occlusion buffer; its portals, to walk on.
+static const PORTALS *M_OccVisit(const int32_t room_num)
 {
-    static uint32_t stamp = 0;
+    const ROOM *const room = Room_Get(room_num);
+    Matrix_Push();
+    Matrix_TranslateAbs32(room->pos);
+    const MATRIX m = *g_MatrixPtr;
+    Matrix_Pop();
+    OUTPUT_ROOM_BIND *const bind = Output_Bind_GetRoom(room);
+    g_DC_OccDump = g_DC_DumpOcclusion;
+    if (g_DC_DumpOcclusion) {
+        LOG_INFO("[occl] room %d depth %d", room_num, m_OccDepth[room_num]);
+    }
+    if (room_num != m_OccCamera) {
+        if (M_RoomHidden(room, &m, bind)) {
+            return nullptr;
+        }
+        bind->occluded = false;
+    }
+    if (m_OccDepth[room_num] <= M_OCC_PAINT_DEPTH) {
+        OutputSource_Rooms_OcclAdd(
+            room, &m, bind->bound_left, bind->bound_top, bind->bound_right,
+            bind->bound_bottom);
+        // Its statics too (trees, rocks): those merged into the room's
+        // mesh painted with it.
+        for (int32_t j = 0; j < room->num_static_meshes; j++) {
+            const STATIC_MESH *const sm = &room->static_meshes[j];
+            const STATIC_OBJECT_3D *const obj =
+                Object_Get3DStatic(sm->static_num);
+            const bool merged = OutputSource_Rooms_IsStaticMerged(sm->draw_num);
+            if (g_DC_DumpOcclusion) { // TEMP
+                LOG_INFO(
+                    "[occl]  static %d num %d merged %d visible %d at "
+                    "%d,%d,%d",
+                    sm->draw_num, sm->static_num, merged, obj->visible,
+                    sm->pos.x, sm->pos.y, sm->pos.z);
+            }
+            if (merged || !obj->loaded || !obj->visible) {
+                continue;
+            }
+            Matrix_Push();
+            Matrix_TranslateAbs32(sm->pos);
+            Matrix_RotY(sm->rot.y);
+            const MATRIX sm_m = *g_MatrixPtr;
+            Matrix_Pop();
+            OutputSource_Objects_OcclAdd(
+                obj->mesh_idx, &sm_m, bind->bound_left, bind->bound_top,
+                bind->bound_right, bind->bound_bottom);
+        }
+    }
+    return room->portals;
+}
+
+// Whether the walk goes on through a portal of the room: to a room drawn,
+// the portal facing the camera.
+static int32_t M_OccEnter(const int32_t room_num, const PORTAL *const portal)
+{
+    return Output_Bind_GetRoom(Room_Get(portal->room_num))->drawn
+            && M_PortalFacesCamera(Room_Get(room_num), portal)
+        ? 1
+        : 0;
+}
+
+    #if defined(DC_EMIT_VERIFY)
+// The walk's calls, kept to replay in C against the assembly's.
+static int16_t m_OWVisitRoom[MAX_ROOMS];
+static const PORTALS *m_OWVisitGot[MAX_ROOMS];
+static int32_t m_OWVisits;
+static int16_t m_OWEnterRoom[MAX_ROOMS * 4];
+static const PORTAL *m_OWEnterPortal[MAX_ROOMS * 4];
+static uint8_t m_OWEnterGot[MAX_ROOMS * 4];
+static int32_t m_OWEnters;
+static bool m_OWOver;
+
+static const PORTALS *M_OWVisit(const int32_t room_num)
+{
+    const PORTALS *const got = M_OccVisit(room_num);
+    if (m_OWVisits < MAX_ROOMS) {
+        m_OWVisitRoom[m_OWVisits] = (int16_t)room_num;
+        m_OWVisitGot[m_OWVisits] = got;
+    } else {
+        m_OWOver = true;
+    }
+    m_OWVisits++;
+    return got;
+}
+
+static int32_t M_OWEnter(const int32_t room_num, const PORTAL *const portal)
+{
+    const int32_t got = M_OccEnter(room_num, portal);
+    if (m_OWEnters < MAX_ROOMS * 4) {
+        m_OWEnterRoom[m_OWEnters] = (int16_t)room_num;
+        m_OWEnterPortal[m_OWEnters] = portal;
+        m_OWEnterGot[m_OWEnters] = (uint8_t)got;
+    } else {
+        m_OWOver = true;
+    }
+    m_OWEnters++;
+    return got;
+}
+    #endif
+
+// The walk in C: the reference for the assembly. visit and enter answer as
+// the walk asks; the verify build plays them back from what the assembly saw.
+static void M_OccWalkC(
+    const int16_t camera_room, const PORTALS *(*const visit)(int32_t),
+    int32_t (*const enter)(int32_t, const PORTAL *), uint32_t *const queued,
+    uint8_t *const depth, int16_t *const queue)
+{
+    int32_t head = 0;
+    int32_t tail = 0;
+    queue[tail++] = camera_room;
+    queued[camera_room] = m_OccStamp;
+    depth[camera_room] = 0;
+    while (head < tail) {
+        const int16_t room_num = queue[head++];
+        const PORTALS *const portals = visit(room_num);
+        if (portals == nullptr) {
+            continue;
+        }
+        for (int32_t i = 0; i < portals->count; i++) {
+            const PORTAL *const portal = &portals->portal[i];
+            if (queued[portal->room_num] == m_OccStamp || tail >= MAX_ROOMS
+                || !enter(room_num, portal)) {
+                continue;
+            }
+            queued[portal->room_num] = m_OccStamp;
+            depth[portal->room_num] = (uint8_t)MIN(255, depth[room_num] + 1);
+            queue[tail++] = portal->room_num;
+        }
+    }
+}
+
+    #if defined(DC_EMIT_VERIFY)
+static int32_t m_OWAt;
+static int32_t m_OWEAt;
+static int32_t m_OWBad;
+
+static const PORTALS *M_OWReplayVisit(const int32_t room_num)
+{
+    if (m_OWAt >= m_OWVisits || m_OWVisitRoom[m_OWAt] != room_num) {
+        m_OWBad++;
+        return nullptr;
+    }
+    return m_OWVisitGot[m_OWAt++];
+}
+
+static int32_t M_OWReplayEnter(
+    const int32_t room_num, const PORTAL *const portal)
+{
+    if (m_OWEAt >= m_OWEnters || m_OWEnterRoom[m_OWEAt] != room_num
+        || m_OWEnterPortal[m_OWEAt] != portal) {
+        m_OWBad++;
+        return 0;
+    }
+    return m_OWEnterGot[m_OWEAt++];
+}
+    #endif
+
+// In assembly (creature_sh4.S, dc_occ_walk): the queue and the portals.
+// TRX_DC_ASMOFF4 bit 32768 turns it off.
+extern void dc_occ_walk(const uint32_t *c);
+_Static_assert(
+    offsetof(PORTALS, portal) == 2 && sizeof(PORTAL) == 56
+        && offsetof(PORTAL, room_num) == 0 && MAX_ROOMS == 1024,
+    "dc_occ_walk");
+
+static void M_OccWalk(const int16_t camera_room)
+{
+    if ((g_DC_AsmOff4 & 32768) != 0) {
+        M_OccWalkC(
+            camera_room, M_OccVisit, M_OccEnter, m_OccQueued, m_OccDepth,
+            m_OcclusionQueue);
+        return;
+    }
+    #if defined(DC_EMIT_VERIFY)
+    m_OWVisits = m_OWEnters = 0;
+    m_OWOver = false;
+    #endif
+    const uint32_t c[7] = {
+        (uint32_t)m_OcclusionQueue,
+        (uint32_t)m_OccQueued,
+        (uint32_t)m_OccDepth,
+        m_OccStamp,
+        (uint32_t)(int32_t)camera_room,
+    #if defined(DC_EMIT_VERIFY)
+        (uint32_t)M_OWVisit,
+        (uint32_t)M_OWEnter,
+    #else
+        (uint32_t)M_OccVisit,
+        (uint32_t)M_OccEnter,
+    #endif
+    };
+    dc_occ_walk(c);
+    #if defined(DC_EMIT_VERIFY)
+    // The same walk in C, its answers played back: the same calls in the
+    // same order, the same queue and depths.
+    static uint32_t runs;
+    static uint32_t bad;
     static uint32_t queued[MAX_ROOMS];
     static uint8_t depth[MAX_ROOMS];
+    static int16_t queue[MAX_ROOMS];
+    if (!m_OWOver) {
+        m_OWAt = m_OWEAt = m_OWBad = 0;
+        memset(queued, 0, sizeof(queued));
+        M_OccWalkC(
+            camera_room, M_OWReplayVisit, M_OWReplayEnter, queued, depth,
+            queue);
+        bool same = m_OWBad == 0 && m_OWAt == m_OWVisits
+            && m_OWEAt == m_OWEnters;
+        for (int32_t i = 0; same && i < m_OWVisits; i++) {
+            same = queue[i] == m_OcclusionQueue[i]
+                && depth[queue[i]] == m_OccDepth[queue[i]];
+        }
+        if (!same && bad++ < 6) {
+            LOG_WARNING(
+                "[occwalk-verify] MISMATCH visits %d/%d enters %d/%d bad %d",
+                m_OWAt, m_OWVisits, m_OWEAt, m_OWEnters, m_OWBad);
+        }
+        if (++runs % 100 == 0) {
+            LOG_WARNING(
+                "[occwalk-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+
+static void M_FindOccluded(const int16_t camera_room)
+{
     const int32_t count = Room_DrawGetCount();
     // After a pass that hid nothing the next few are let go, everything
     // drawn as without it: an open view pays for it one frame in 8.
@@ -406,82 +739,15 @@ static void M_FindOccluded(const int16_t camera_room)
     if (off) {
         return;
     }
-    stamp++;
+    m_OccStamp++;
+    m_OccCamera = camera_room;
     const uint64_t occ_t0 = timer_us_gettime64(); // TEMP
     DC_Occl_Begin(
         Viewport_GetMinX(VIEWPORT_GAME), Viewport_GetMinY(VIEWPORT_GAME),
         Viewport_GetMaxX(VIEWPORT_GAME), Viewport_GetMaxY(VIEWPORT_GAME),
         Viewport_GetCenterX(VIEWPORT_GAME), Viewport_GetCenterY(VIEWPORT_GAME),
         g_PhdPersp);
-    int32_t head = 0;
-    int32_t tail = 0;
-    m_OcclusionQueue[tail++] = camera_room;
-    queued[camera_room] = stamp;
-    depth[camera_room] = 0;
-    while (head < tail) {
-        const int16_t room_num = m_OcclusionQueue[head++];
-        const ROOM *const room = Room_Get(room_num);
-        Matrix_Push();
-        Matrix_TranslateAbs32(room->pos);
-        const MATRIX m = *g_MatrixPtr;
-        Matrix_Pop();
-        OUTPUT_ROOM_BIND *const bind = Output_Bind_GetRoom(room);
-        g_DC_OccDump = g_DC_DumpOcclusion;
-        if (g_DC_DumpOcclusion) {
-            LOG_INFO("[occl] room %d depth %d", room_num, depth[room_num]);
-        }
-        if (room_num != camera_room) {
-            if (M_RoomHidden(room, &m, bind)) {
-                continue;
-            }
-            bind->occluded = false;
-        }
-        if (depth[room_num] <= M_OCC_PAINT_DEPTH) {
-            OutputSource_Rooms_OcclAdd(
-                room, &m, bind->bound_left, bind->bound_top, bind->bound_right,
-                bind->bound_bottom);
-            // Its statics too (trees, rocks): those merged into the room's
-            // mesh painted with it.
-            for (int32_t j = 0; j < room->num_static_meshes; j++) {
-                const STATIC_MESH *const sm = &room->static_meshes[j];
-                const STATIC_OBJECT_3D *const obj =
-                    Object_Get3DStatic(sm->static_num);
-                const bool merged = OutputSource_Rooms_IsStaticMerged(sm->draw_num);
-                if (g_DC_DumpOcclusion) { // TEMP
-                    LOG_INFO(
-                        "[occl]  static %d num %d merged %d visible %d at "
-                        "%d,%d,%d",
-                        sm->draw_num, sm->static_num, merged, obj->visible,
-                        sm->pos.x, sm->pos.y, sm->pos.z);
-                }
-                if (merged || !obj->loaded || !obj->visible) {
-                    continue;
-                }
-                Matrix_Push();
-                Matrix_TranslateAbs32(sm->pos);
-                Matrix_RotY(sm->rot.y);
-                const MATRIX sm_m = *g_MatrixPtr;
-                Matrix_Pop();
-                OutputSource_Objects_OcclAdd(
-                    obj->mesh_idx, &sm_m, bind->bound_left, bind->bound_top,
-                    bind->bound_right, bind->bound_bottom);
-            }
-        }
-        if (room->portals == nullptr) {
-            continue;
-        }
-        for (int32_t i = 0; i < room->portals->count; i++) {
-            const PORTAL *const portal = &room->portals->portal[i];
-            if (queued[portal->room_num] == stamp || tail >= MAX_ROOMS
-                || !Output_Bind_GetRoom(Room_Get(portal->room_num))->drawn
-                || !M_PortalFacesCamera(room, portal)) {
-                continue;
-            }
-            queued[portal->room_num] = stamp;
-            depth[portal->room_num] = (uint8_t)MIN(255, depth[room_num] + 1);
-            m_OcclusionQueue[tail++] = portal->room_num;
-        }
-    }
+    M_OccWalk(camera_room);
     // TEMP: what it costs and hides, every 120 frames.
     static uint32_t occ_us = 0;
     static uint32_t occ_frames = 0;
@@ -531,7 +797,7 @@ static void M_FindOccluded(const int16_t camera_room)
 // about (x, z) from y_top to y_bottom (y grows down): five rays from the eye,
 // to the middle, the top, the bottom and the two sides across the view; only
 // all five stopped hides it. Not what lies within two blocks of the eye.
-static bool M_ObjectHidden(
+static bool M_ObjectHiddenC(
     const ROOM *const room, const XYZ_32 *const at, const int32_t radius,
     const int32_t y_top, const int32_t y_bottom, const void *const still)
 {
@@ -589,6 +855,74 @@ static bool M_ObjectHidden(
     }
     DC_PROBE_STOP(DC_PROBE_O_US, probe);
     return hidden;
+}
+
+// In assembly (inst_sh4.S, dc_object_hidden); the sector's cache of statics
+// and the rays stay in C. TRX_DC_ASMOFF4 bit 2 turns it off.
+extern int32_t dc_object_hidden(const uint32_t *b);
+static M_SEE_ENTRY *m_OHEntry;
+
+static int32_t M_OHSeeGet(const void *const still)
+{
+    bool found;
+    m_OHEntry = M_SeeSlot(still, &found);
+    return found ? (m_OHEntry->hidden ? 1 : 0) : 2;
+}
+
+static void M_OHSeeSet(const int32_t hidden)
+{
+    if (m_OHEntry != nullptr) {
+        m_OHEntry->hidden = hidden != 0;
+    }
+}
+
+static bool M_ObjectHidden(
+    const ROOM *const room, const XYZ_32 *const at, const int32_t radius,
+    const int32_t y_top, const int32_t y_bottom, const void *const still)
+{
+    if ((g_DC_AsmOff4 & 2) != 0) {
+        return M_ObjectHiddenC(room, at, radius, y_top, y_bottom, still);
+    }
+    const int32_t pos[3] = { at->x, at->y, at->z };
+    const int32_t view[3] = { g_ViewPos.x, g_ViewPos.y, g_ViewPos.z };
+    const uint32_t b[11] = {
+        (uint32_t)room,
+        (uint32_t)pos,
+        (uint32_t)radius,
+        (uint32_t)y_top,
+        (uint32_t)y_bottom,
+        (uint32_t)still,
+        (uint32_t)view,
+        (uint32_t)M_OHSeeGet,
+        (uint32_t)M_OHSeeSet,
+        (uint32_t)M_PointHiddenAll,
+        (uint32_t)M_PointHidden,
+    };
+    DC_PROBE_START(probe);
+    const int32_t got = dc_object_hidden(b);
+    if ((got & 2) != 0) {
+        g_DC_ProbeUs[DC_PROBE_O_TESTED]++; // TEMP
+        if ((got & 1) != 0) {
+            g_DC_ProbeUs[DC_PROBE_O_HIDDEN]++; // TEMP
+        }
+        DC_PROBE_STOP(DC_PROBE_O_US, probe);
+    }
+    #if defined(DC_EMIT_VERIFY)
+    // A static's second try reads the cache the first kept; a moving one's
+    // is worked out again in full.
+    const bool want = M_ObjectHiddenC(room, at, radius, y_top, y_bottom, still);
+    static uint32_t runs;
+    static uint32_t bad;
+    if (want != ((got & 1) != 0) && bad++ < 6) {
+        LOG_WARNING("[objhidden-verify] MISMATCH %d/%d", got, want);
+    }
+    if (++runs % 5000 == 0) {
+        LOG_WARNING(
+            "[objhidden-verify] %u runs, %u bad", (unsigned)runs,
+            (unsigned)bad);
+    }
+    #endif
+    return (got & 1) != 0;
 }
 #endif
 
@@ -1007,8 +1341,32 @@ static void M_GetBounds(void)
 }
 #endif
 
+#if defined(__DREAMCAST__)
+// In assembly (inst_sh4.S, dc_skybox). TRX_DC_ASMOFF4 bit 32 turns it off.
+extern void dc_skybox(const uint32_t *b);
+#endif
+
 static void M_DrawSkybox(void)
 {
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 32) == 0) {
+        const uint32_t b[11] = {
+            (uint32_t)Output_IsSkyboxEnabled,
+            (uint32_t)Output_Sky_Draw,
+            (uint32_t)&m_OutsideLeft,
+            (uint32_t)&m_OutsideTop,
+            (uint32_t)&m_OutsideRight,
+            (uint32_t)&m_OutsideBottom,
+            (uint32_t)&g_PhdLeft,
+            (uint32_t)&g_PhdTop,
+            (uint32_t)&g_PhdRight,
+            (uint32_t)&g_PhdBottom,
+            (uint32_t)&m_Outside,
+        };
+        dc_skybox(b);
+        return;
+    }
+#endif
     if (!Output_IsSkyboxEnabled()) {
         return;
     }

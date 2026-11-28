@@ -28,6 +28,9 @@
 #include <trx/game/pathing.h>
 #include <trx/game/rooms.h>
 #include <trx/game/rope.h>
+#include <trx/core/log.h>
+#include <stddef.h>
+#include <string.h>
 #include <trx/game/rules.h>
 #include <trx/game/savegame.h>
 #include <trx/game/sound.h>
@@ -490,7 +493,74 @@ OBJECT_ID Lara_GetAnimationObject(void)
     return O_LARA;
 }
 
+static void M_LaraAnimateC(ITEM *const item);
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_animate) when the animation has no
+// change to look for, no commands and does not end this frame; the rest in
+// C. TRX_DC_ASMOFF4 bit 8192 turns it off.
+extern uint32_t g_DC_AsmOff4;
+extern int32_t dc_lara_animate(
+    ITEM *item, const ANIM *anim, const uint32_t *ctx);
+_Static_assert(
+    offsetof(ANIM, velocity) == 12 && offsetof(ANIM, acceleration) == 16
+        && offsetof(ANIM, frame_base) == 28 && offsetof(ANIM, frame_end) == 30
+        && offsetof(ANIM, num_changes) == 36
+        && offsetof(ANIM, num_commands) == 40 && offsetof(ITEM, pos) % 4 == 0,
+    "dc_lara_animate");
+#endif
+
 void Lara_Animate(ITEM *const item)
+{
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 8192) == 0) {
+        LARA_INFO *const lara = Lara_GetLaraInfo();
+        const ROOM *const room = Room_Get(item->room_num);
+        const bool rope = lara->rope.index != NO_ROPE;
+        const uint32_t ctx[14] = {
+            offsetof(ITEM, frame_num),
+            offsetof(ITEM, prev_frame_num),
+            offsetof(ITEM, speed),
+            offsetof(ITEM, fall_speed),
+            offsetof(ITEM, gravity),
+            offsetof(ITEM, pos),
+            room->flags.swamp ? 1u : 0u,
+            lara->water_status == LWS_WADE ? 1u : 0u,
+            rope ? 1u : 0u,
+            (uint32_t)Rope_AlignLara,
+            (uint32_t)&lara->interact_target.is_moving,
+            (uint32_t)&lara->move_angle,
+            (uint32_t)Math_Sin,
+            (uint32_t)Math_Cos,
+        };
+    #if defined(DC_EMIT_VERIFY)
+        static ITEM want;
+        want = *item;
+    #endif
+        if (dc_lara_animate(item, Item_GetAnim(item), ctx)) {
+    #if defined(DC_EMIT_VERIFY)
+            if (!rope) {
+                M_LaraAnimateC(&want);
+                static uint32_t runs;
+                static uint32_t bad;
+                if (memcmp(&want, item, sizeof(ITEM)) != 0 && bad++ < 6) {
+                    LOG_WARNING("[laraanim-verify] MISMATCH");
+                }
+                if (++runs % 2000 == 0) {
+                    LOG_WARNING(
+                        "[laraanim-verify] %u runs, %u bad", (unsigned)runs,
+                        (unsigned)bad);
+                }
+            }
+    #endif
+            return;
+        }
+    }
+#endif
+    M_LaraAnimateC(item);
+}
+
+static void M_LaraAnimateC(ITEM *const item)
 {
     const ROOM *const room = Room_Get(item->room_num);
     LARA_INFO *const lara = Lara_GetLaraInfo();

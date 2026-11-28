@@ -18,6 +18,7 @@
 ! RAM), so the next boot says which routine ran last (DC_Crumb_ReportLast).
 ! Clobbers r0, r1 (scratch in the C ABI). 0xACFF0400 is beside the crash note.
     .set    _g_DC_AsmLast, 0xACFF0400
+#if defined(TRX_DC_PROBES)
     .macro DC_ASM_TRACE n
     mov.l   1f,r0
     bra     2f
@@ -26,6 +27,11 @@
 1:  .long   _g_DC_AsmLast
 2:  mov.l   r1,@r0
     .endm
+#else
+! Only in the probe builds: the normal one has no store per call.
+    .macro DC_ASM_TRACE n
+    .endm
+#endif
     .global _dc_clamp_step
     .global _dc_creature_tilt
     .global _dc_creature_turn_to

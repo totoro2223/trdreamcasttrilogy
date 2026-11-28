@@ -12,6 +12,12 @@
 #include <trx/game/random.h>
 #include <trx/game/rooms.h>
 #include <trx/game/viewport.h>
+#include <trx/core/log.h>
+#include <trx/core/math.h>
+#include <trx/game/camera/const.h>
+
+#include <stddef.h>
+#include <string.h>
 
 #define M_CHASE_ELEVATION (WALL_L * 3 / 2) // = 1536
 
@@ -24,6 +30,182 @@ static const double m_ManualCameraMultiplier[11] = {
 
 static bool m_IsChunky = false;
 static bool m_IsInitialised = false;
+
+// Lara's head turned toward g_Camera.item (the M_Update of each camera): the
+// angle and the tilt to it halved; inside the limits the head steps toward
+// them by at most CAMERA_HEAD_TURN, the torso takes the head's turn, and true.
+static bool M_TurnHeadC(
+    const ITEM *const item, const BOUNDS_16 *const bounds,
+    const int32_t target_y)
+{
+    const int32_t dx = g_Camera.item->pos.x - item->pos.x;
+    const int32_t dz = g_Camera.item->pos.z - item->pos.z;
+    const int32_t shift = Math_Sqrt(SQUARE(dx) + SQUARE(dz));
+    int16_t angle = Math_Atan(dz, dx) - item->rot.y;
+
+    int16_t tilt = Math_Atan(
+        shift,
+        target_y - (bounds->min.y + bounds->max.y) / 2 - g_Camera.item->pos.y);
+    angle >>= 1;
+    tilt >>= 1;
+
+    if (!(angle > CAMERA_MIN_HEAD_ROTATION && angle < CAMERA_MAX_HEAD_ROTATION
+          && tilt > CAMERA_MIN_HEAD_TILT && tilt < CAMERA_MAX_HEAD_TILT)) {
+        return false;
+    }
+    LARA_INFO *const lara_info = Lara_GetLaraInfo();
+    int16_t change = angle - lara_info->head_rot.y;
+    if (change > CAMERA_HEAD_TURN) {
+        lara_info->head_rot.y += CAMERA_HEAD_TURN;
+    } else if (change < -CAMERA_HEAD_TURN) {
+        lara_info->head_rot.y -= CAMERA_HEAD_TURN;
+    } else {
+        lara_info->head_rot.y = angle;
+    }
+
+    change = tilt - lara_info->head_rot.x;
+    if (change > CAMERA_HEAD_TURN) {
+        lara_info->head_rot.x += CAMERA_HEAD_TURN;
+    } else if (change < -CAMERA_HEAD_TURN) {
+        lara_info->head_rot.x -= CAMERA_HEAD_TURN;
+    } else {
+        lara_info->head_rot.x = tilt;
+    }
+    lara_info->torso_rot.x = lara_info->head_rot.x;
+    lara_info->torso_rot.y = lara_info->head_rot.y;
+    return true;
+}
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_cam_head); TRX_DC_ASMOFF3 bit 268435456
+// turns it off.
+extern uint32_t g_DC_AsmOff3;
+extern int32_t dc_cam_head(const uint32_t *b);
+_Static_assert(offsetof(ITEM, pos) % 4 == 0, "ITEM pos");
+
+static bool M_TurnHeadAsm(
+    const ITEM *const item, const BOUNDS_16 *const bounds,
+    const int32_t target_y)
+{
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    const uint32_t b[9] = {
+        (uint32_t)&item->pos,
+        (uint32_t)&g_Camera.item->pos,
+        (uint32_t)(int32_t)item->rot.y,
+        (uint32_t)target_y,
+        (uint32_t)bounds,
+        (uint32_t)&lara->head_rot,
+        (uint32_t)&lara->torso_rot,
+        (uint32_t)Math_Sqrt,
+        (uint32_t)Math_Atan,
+    };
+    return dc_cam_head(b) != 0;
+}
+
+    #if defined(DC_EMIT_VERIFY)
+// Both on the same start; false when they differ.
+static bool M_TurnHeadSame(
+    const ITEM *const item, const BOUNDS_16 *const bounds,
+    const int32_t target_y)
+{
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    const XYZ_16 head = lara->head_rot;
+    const XYZ_16 torso = lara->torso_rot;
+    const bool want = M_TurnHeadC(item, bounds, target_y);
+    const XYZ_16 want_head = lara->head_rot;
+    const XYZ_16 want_torso = lara->torso_rot;
+    lara->head_rot = head;
+    lara->torso_rot = torso;
+    const bool got = M_TurnHeadAsm(item, bounds, target_y);
+    return got == want && memcmp(&want_head, &lara->head_rot, 6) == 0
+        && memcmp(&want_torso, &lara->torso_rot, 6) == 0;
+}
+
+// Random items, bounds and heads against the C, once: the tour hardly ever
+// has the camera on an item.
+static void M_TurnHeadSelfTest(void)
+{
+    static bool done;
+    if (done || Lara_GetLaraInfo() == nullptr) {
+        return;
+    }
+    done = true;
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    const XYZ_16 head = lara->head_rot;
+    const XYZ_16 torso = lara->torso_rot;
+    ITEM *const keep = g_Camera.item;
+    static ITEM a;
+    static ITEM c;
+    uint32_t seed = 4242;
+        #define L_RND(n)                                                       \
+            ((int32_t)((seed = seed * 1103515245u + 12345u) >> 8) % (n))
+    uint32_t bad = 0;
+    uint32_t hit = 0;
+    for (int32_t i = 0; i < 100000; i++) {
+        a.pos = (XYZ_32) { L_RND(100000), L_RND(20000), L_RND(100000) };
+        c.pos = (XYZ_32) {
+            a.pos.x + L_RND(8000) - 4000,
+            a.pos.y + L_RND(4000) - 2000,
+            a.pos.z + L_RND(8000) - 4000,
+        };
+        a.rot.y = L_RND(65536);
+        const BOUNDS_16 bounds = {
+            .min = { .y = -L_RND(1000) },
+            .max = { .y = L_RND(1000) - 300 },
+        };
+        lara->head_rot = (XYZ_16) { L_RND(20000) - 10000,
+                                    L_RND(20000) - 10000, 0 };
+        g_Camera.item = &c;
+        const int32_t target_y = a.pos.y - L_RND(1500);
+        const XYZ_16 h = lara->head_rot;
+        if (!M_TurnHeadSame(&a, &bounds, target_y) && bad++ < 6) {
+            LOG_WARNING(
+                "[camhead-verify] MISMATCH %d %d", h.x, h.y);
+        }
+        if (lara->head_rot.x != h.x || lara->head_rot.y != h.y) {
+            hit++;
+        }
+    }
+        #undef L_RND
+    g_Camera.item = keep;
+    lara->head_rot = head;
+    lara->torso_rot = torso;
+    LOG_WARNING(
+        "[camhead-verify] self-test 100000 (%u turned), %u bad", (unsigned)hit,
+        (unsigned)bad);
+}
+    #endif
+#endif
+
+bool Camera_TurnHead(
+    const ITEM *const item, const BOUNDS_16 *const bounds,
+    const int32_t target_y)
+{
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff3 & 268435456) == 0) {
+    #if defined(DC_EMIT_VERIFY)
+        M_TurnHeadSelfTest();
+        LARA_INFO *const lara = Lara_GetLaraInfo();
+        const XYZ_16 head = lara->head_rot;
+        const XYZ_16 torso = lara->torso_rot;
+        static uint32_t runs;
+        static uint32_t bad;
+        if (!M_TurnHeadSame(item, bounds, target_y) && bad++ < 6) {
+            LOG_WARNING("[camhead-verify] MISMATCH in play");
+        }
+        if (++runs % 100 == 0) {
+            LOG_WARNING(
+                "[camhead-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+        lara->head_rot = head;
+        lara->torso_rot = torso;
+    #endif
+        return M_TurnHeadAsm(item, bounds, target_y);
+    }
+#endif
+    return M_TurnHeadC(item, bounds, target_y);
+}
 
 static void M_OffsetAdditionalAngle(const int16_t delta)
 {
@@ -162,6 +344,10 @@ void Camera_ApplyBounce(void)
 
 void Camera_ClampInterpResult(void)
 {
+#if defined(__DREAMCAST__) && defined(DC_EMIT_VERIFY)
+    // Once a level is up: the tour hardly ever turns the head.
+    M_TurnHeadSelfTest();
+#endif
     if (g_Camera.type == CAM_PHOTO_MODE || g_Camera.type == CAM_FLYBY_MODE
         || g_Camera.type == CAM_BINOCULARS) {
         Room_GetSector(

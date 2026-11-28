@@ -19,6 +19,8 @@
 #include <trx/game/output/vars.h>
 #include <trx/game/random.h>
 #include <trx/game/rooms.h>
+
+#include <stddef.h>
 #include <trx/game/viewport.h>
 
 #include <string.h>
@@ -571,6 +573,83 @@ static void M_SpawnRainDropV(void *const drop)
     M_SpawnRainDrop(drop);
 }
 
+// The spawns in assembly (creature_sh4.S, dc_spawn_rain, dc_spawn_snow),
+// what they read set here before each update. TRX_DC_ASMOFF4 bit 512 turns
+// them off.
+extern void dc_spawn_rain(void *drop);
+extern void dc_spawn_snow(void *flake);
+extern uint32_t g_DC_AsmOff4;
+uint32_t g_DC_SpawnCtx[9];
+_Static_assert(
+    offsetof(M_RAINDROP, life) == 40 && offsetof(M_RAINDROP, vel) == 28
+        && offsetof(M_SNOWFLAKE, stopped) == 24
+        && offsetof(M_SNOWFLAKE, prev_life) == 32
+        && offsetof(M_SNOWFLAKE, vel) == 36
+        && offsetof(M_SNOWFLAKE, life) == 48,
+    "weather particles");
+
+static int32_t M_SpawnOutside(const int32_t *const p)
+{
+    int16_t room_num = NO_ROOM;
+    return Room_GetOutsideStatus(
+        (XYZ_32) { p[0], p[1], p[2] }, &room_num, nullptr);
+}
+
+static void (*M_Spawner(void (*const c)(void *), void (*const a)(void *)))(
+    void *)
+{
+    if ((g_DC_AsmOff4 & 512) != 0) {
+        return c;
+    }
+    const ITEM *const lara_item = Lara_GetItem();
+    g_DC_SpawnCtx[0] = lara_item != nullptr ? (uint32_t)&lara_item->pos : 0;
+    g_DC_SpawnCtx[1] = (uint32_t)g_Camera.type;
+    g_DC_SpawnCtx[2] = (uint32_t)&g_Camera.pos.pos;
+    g_DC_SpawnCtx[3] = (uint32_t)&g_Camera.target.pos;
+    g_DC_SpawnCtx[4] = (uint32_t)Lara_GetMeshPos;
+    g_DC_SpawnCtx[5] = (uint32_t)Random_GetDraw;
+    g_DC_SpawnCtx[6] = (uint32_t)Math_Sin;
+    g_DC_SpawnCtx[7] = (uint32_t)Math_Cos;
+    g_DC_SpawnCtx[8] = (uint32_t)M_SpawnOutside;
+    #if defined(DC_EMIT_VERIFY)
+    // Each spawn both ways from the same draws, a few times a level.
+    static int32_t tests = 0;
+    if (tests < 400) {
+        tests++;
+        uint32_t *const rng = Random_GetDrawState();
+        const uint32_t seed = *rng;
+        static uint8_t want[64];
+        static uint8_t got[64];
+        const size_t n = a == dc_spawn_rain ? sizeof(M_RAINDROP)
+                                            : sizeof(M_SNOWFLAKE);
+        memset(want, 0, sizeof(want));
+        memset(got, 0, sizeof(got));
+        c(want);
+        const uint32_t seed_want = *rng;
+        *rng = seed;
+        a(got);
+        static uint32_t bad;
+        if ((memcmp(want, got, n) != 0 || seed_want != *rng) && bad++ < 6) {
+            const int32_t *const w = (const int32_t *)want;
+            const int32_t *const g = (const int32_t *)got;
+            LOG_WARNING(
+                "[spawn-verify] MISMATCH %s rng %d: C %d %d %d %d %d %d %d %d "
+                "%d %d %d %d %d / asm %d %d %d %d %d %d %d %d %d %d %d %d %d",
+                a == dc_spawn_rain ? "rain" : "snow", seed_want != *rng, w[0],
+                w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10],
+                w[11], w[12], g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7],
+                g[8], g[9], g[10], g[11], g[12]);
+        }
+        if (tests % 100 == 0) {
+            LOG_WARNING(
+                "[spawn-verify] %d tries, %u bad", tests, (unsigned)bad);
+        }
+        *rng = seed;
+    }
+    #endif
+    return a;
+}
+
 static void M_SpawnSnowflakeV(void *const snow)
 {
     M_SpawnSnowflake(snow);
@@ -668,7 +747,7 @@ static void M_UpdateRain(void)
     }
     const XZ_32 wind = Sparks_GetSmokeWind();
     M_WEATHER_CTL ctl =
-        M_MakeCtl(m_Raindrops, 4 * wind.x, 4 * wind.z, M_SpawnRainDropV);
+        M_MakeCtl(m_Raindrops, 4 * wind.x, 4 * wind.z, M_Spawner(M_SpawnRainDropV, dc_spawn_rain));
     #if defined(DC_EMIT_VERIFY)
     M_VerifyUpdate(
         "rain-update", m_Raindrops, sizeof(M_RAINDROP), dc_rain_update, &ctl,
@@ -686,7 +765,7 @@ static void M_UpdateSnow(void)
     }
     const XZ_32 wind = Sparks_GetSmokeWind();
     M_WEATHER_CTL ctl =
-        M_MakeCtl(m_Snowflakes, 2 * wind.x, 2 * wind.z, M_SpawnSnowflakeV);
+        M_MakeCtl(m_Snowflakes, 2 * wind.x, 2 * wind.z, M_Spawner(M_SpawnSnowflakeV, dc_spawn_snow));
     #if defined(DC_EMIT_VERIFY)
     M_VerifyUpdate(
         "snow-update", m_Snowflakes, sizeof(M_SNOWFLAKE), dc_snow_update, &ctl,

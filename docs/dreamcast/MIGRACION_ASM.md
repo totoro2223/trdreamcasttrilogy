@@ -62,8 +62,7 @@ grupos apunta a `dc_surface_height` en los suelos inclinados y a la suma de llam
 `iwalk` e `imesh` bajan solo con los giros float y la copia de matrices. Flycast no modela la
 FPU/multiplicación del SH-4: la ganancia, si hay, sería en consola (sin probar).
 
-Pendiente de esta tanda (la cámara ya está en ASM salvo el seguimiento de cabeza de `M_Update` y `M_ClampResult`): `Collide_GetCollisionInfo`,
-control de Lara, `Creature_Animate`/`Creature_Mood`, `post`.
+Sigue en C (28/11): los estados y colisiones de Lara (`lara/state/*.c`, `lara/col/*.c`, unas 8000 líneas, uno por estado), el resto de `M_HandleAboveWater`, el BFS de `M_FindOccluded`, el despachador `M_TransformInstance` y `Output_Sky_Draw` (llamadas con estructuras por valor). La oclusión por chunks (`M_ChunkHidden`) está compilada fuera (`TRX_DC_OCCLUDE 0`), no corre.
 
 ## 2. Pendiente, por coste medido
 
@@ -95,15 +94,14 @@ mala (Antártida nivel 16; selva nivel 1), para no adivinar el peso.
 
 ## 3. Verificación pendiente de lo ya hecho
 
-- Subir la cobertura de `fog-verify` y `sight-verify` (más tiempo de corrida o niveles con
-  niebla de color y más salas) hasta ver los contadores finales.
-- Contadores de `snow-draw`, `water-update` y `water-draw`: no llegaron a imprimirse; correr
-  un nivel con partículas de agua (TR2/TR3 submarinos) y nieve más tiempo.
-- Luces por cara (`emit_sh4.S`): probar con `TRX_DC_CEL="1 1 0"` (sala cel) en un nivel con
-  bengala, en una build de verify.
-- `Effect_Control`: no se puede comparar corriéndolo dos veces (tiene efectos secundarios);
-  comprobar a mano un nivel con efectos (sangre, humo, disparos) en C y en ASM con
-  `TRX_DC_ASMOFF=32`.
+Hecho el 28/11: `snow-draw` 1200 y `snow-update` 1200 (TR2 nivel 1), `water-update` 4500 y
+`water-draw` 1800 (TR3), 0 distintas; luces por cara con sala cel (`TRX_DC_CEL="1 1 0"`) y
+bengala en TR2 (DC build 1217): `[emit-verify]` con su única distinta de siempre;
+`Effect_Control` comparado por `[world-hash]` de demo (igual en C y en ASM).
+
+- `fog-verify` solo corre con niebla de color (`M_FogColours`, `!black_fog`): ni TR1 nivel 1,
+  ni TR2 nivel 1, ni TR3 Coastal Village ni Antártida la tienen. Falta un nivel con niebla de
+  color. `sight-verify` está en la oclusión por chunks, compilada fuera (`TRX_DC_OCCLUDE 0`).
 - Todo esto en la consola real: Flycast no modela caché ni el reloj del SH-4.
 
 ## 4. Cómo se hace (y errores ya cometidos)
@@ -134,8 +132,46 @@ verlas.
 | `dc_cam3_move`, `dc_cam3_ideal`, `dc_cam3_target`, `dc_cam3_look_walk`, `dc_cam3_look_close` (`creature_sh4.S`) | Cámara TR3: paso, ideal, objetivo y Look | `[cam3move-verify]`, `[cam3ideal-verify]`, `[cam3target-verify]`, `[cam3walk-verify]`, `[cam3close-verify]` | — |
 | `dc_walk_bones` (`pose_sh4.S`) | Recorrido de huesos de los ítems (`Anim_Walk_Next` tras la raíz) | `[bones-verify]`: 0 distintos | — |
 | `dc_mulvec32` (`game_sh4.S`) | `Matrix_MulVec32_M` sin `__muldi3` | `[mulvec-verify]`: 0 distintas | — |
+| `dc_cam_head`, `dc_cam_clamp_result`, `dc_cam_water`, `dc_cam3_clamp_result`, `dc_cam3_state` (`creature_sh4.S`) | Cámara: seguimiento de cabeza de `M_Update` (TR1-TR3, ahora `Camera_TurnHead` en `common.c`), `M_ClampResult` (TR1-TR2 y TR3), la rama bajo el agua de `M_Combat` (TR1-TR2) y `M_UpdateLaraState` (TR3). Bit `ASMOFF3` 268435456 | `[camhead-verify]` y `[camwater-verify]` (autopruebas), `[camclampres-verify]`, `[cam3clampres-verify]`, `[cam3state-verify]`: 0 distintas | — |
+| `dc_lara_mesh` (`creature_sh4.S`) | `M_DrawLaraMesh` (unión por malla de Lara: visibilidad, mezcla, centro y articulación para el agua con `dc_mulvec32`, dibujo, articulaciones). Bit `ASMOFF3` 536870912; dentro no hay sondas `L_WATER`/`L_JOINTS`/`L_MESH` | `[laramesh-verify]` (centro y articulación contra el C): 0 distintos | — |
+| `dc_coll_info` (`creature_sh4.S`) | `Collide_GetCollisionInfo`: cuadrante, sondas, orden de los lados y empuje final; el suelo de cada sonda sigue en C (`M_FillSide`, `M_BlockSideIfUnreachable`, estáticos, esquinas PS1). `ASMOFF3` 1073741824 | `[collinfo-verify]` (COLL_INFO entero): 0 distintos | — |
+| `dc_prep_light` (`inst_sh4.S`) | `M_PrepareInstanceLight`: banderas, esquema de agua, luces de sala y de objeto en el orden del C. `ASMOFF3` 2147483648 | `[preplight-verify]` (estructura entera): 0 distintas | — |
+| `dc_room_hidden`, `dc_object_hidden` (`inst_sh4.S`) | Oclusión de salas por portales (`M_RoomHidden`, mismo orden de `fmac` que el compilador) y de objetos (`M_ObjectHidden`); la caché de estáticos y los rayos en C. `ASMOFF4` 1 y 2 (máscara nueva `TRX_DC_ASMOFF4`) | `[roomhidden-verify]`, `[objhidden-verify]`: 0 distintas | — |
+| `dc_outside_status`, `dc_spawn_rain`, `dc_spawn_snow` (`creature_sh4.S`) | `Room_GetOutsideStatus` (rejilla y cajas; suelo y techo en C) y los spawns de lluvia y nieve. `ASMOFF4` 128 y 512 | `[outside-verify]`, `[spawn-verify]`, `[weather-verify]` | — |
+| `dc_item_loop`, `dc_sound_update`, `dc_call_each`, `dc_flip_effect` (`creature_sh4.S`) | Bucle de control de ítems (búsqueda de la función de control, enemigos lejanos cada dos ticks, `DC_World_Yield`), bucle de sonidos activos, `FX_Control`/`FX_Draw`, `ItemAction_RunActive`. `ASMOFF4` 256, 4, 8, 16 | `[world-hash]` de demo igual con el ASM y sin él | — |
+| `dc_skybox`, `dc_whole_ranges`, `dc_emit_indices`, `dc_emit_chunk`, `dc_pvr_set_state` (`inst_sh4.S`) | `M_DrawSkybox`, `M_WholeRanges`, el bucle por cara de `M_EmitIndices`, `M_EmitChunk` y `DC_PVR_SetState`. `ASMOFF4` 32, 64, 1024, 2048, 4096 | `[emit-verify]` (vértices emitidos) igual que antes; `[world-hash]` | — |
+| `dc_lara_animate`, `dc_lara_undo` (`creature_sh4.S`) | `Lara_Animate` en el caso común (sin cambio, sin comandos, sin fin de animación) y la vuelta de inclinación y giro de `M_HandleAboveWater`. `ASMOFF4` 8192 y 16384 | `[laraanim-verify]`, `[world-hash]` | — |
+| `dc_occ_walk` (`creature_sh4.S`) | Recorrido de salas de `M_FindOccluded` (cola, portales, profundidad); la visita a cada sala (oculta o pintada) y si se entra por un portal siguen en C (`M_OccVisit`, `M_OccEnter`). `ASMOFF4` 32768 | `[occwalk-verify]`: el mismo recorrido en C con las respuestas grabadas | — |
+| `dc_sky_draw` (`creature_sh4.S`) | `Output_Sky_Draw`: las llamadas en su orden; la matriz y la niebla, que van por valor, en C. `ASMOFF4` 65536 | captura | — |
+| `dc_aw_coll`, `dc_aw_tail` (`creature_sh4.S`) | `M_HandleAboveWater`: la colisión preparada y todo lo que sigue a los vehículos (estado, vuelta, animación, sector, objetos, colisión, sala, armas, disparadores). Los vehículos siguen en C. `ASMOFF4` 131072 | `[awcoll-verify]` (COLL_INFO entero), `[world-hash]` | — |
+| `dc_xf_planes` (`inst_sh4.S`) | Los lados y planos de recorte de `M_TransformInstance` (pantalla o ventana de la sala). `ASMOFF4` 262144 | `[xfplanes-verify]` | — |
+| `dc_lara_walk`, `dc_lara_run`, `dc_lara_stop`, `dc_lara_turn`, `dc_lara_fast_turn`, `dc_lara_step`, `dc_lara_fast_back`, `dc_lara_wade`, `dc_lara_sprint` (`creature_sh4.S`) | Manejadores de estado de Lara en tierra (`lara/state/land.c`): caminar, correr, quieta, giro, giro rápido, atrás y paso lateral, salto atrás, vadear, sprint. Los `LS()`/`LA()` y las condiciones compuestas (`M_CanQuickTurn`, `M_CanSideStep`, `M_CanPose`, `M_RequestDuck`) se resuelven en C. `ASMOFF4` 524288, 1048576, 2097152, 33554432, 67108864, 268435456, 536870912, 2147483648; `ASMOFF5` 1 y 4 (máscara nueva `TRX_DC_ASMOFF5`) | `[walk-verify]`, `[run-verify]`, `[stop-verify]`, `[turn-verify]`, `[fastturn-verify]`, `[step0/1-verify]`, `[fastback-verify]`, `[wade-verify]`, `[sprint-verify]`: el ASM y el C desde el mismo estado, ITEM y LARA_INFO enteros | — |
+| `dc_lara_col_stop`, `dc_lara_col_run`, `dc_lara_col_walk`, `dc_lara_col_turn`, `dc_lara_col_walk_back`, `dc_lara_col_side`, `dc_lara_col_wade`, `dc_lara_col_sprint` (`creature_sh4.S`) | Manejadores de colisión de Lara en tierra (`lara/col/land.c`) de los mismos estados. `M_DeflectEdge`, `M_TestWall`, `M_CollideStop` y las pruebas `Lara_Col_*` se llaman desde el ASM. `ASMOFF4` 4194304, 8388608, 16777216, 134217728, 1073741824, 2147483648; `ASMOFF5` 2 y 8 | `[colstop-verify]` etc.: ITEM, LARA_INFO, COLL_INFO y el ángulo del deslizamiento enteros | — |
+| `dc_lara_slide`, `dc_lara_roll`, `dc_lara_sprint_roll`, `dc_lara_pose`, `dc_lara_act`, `dc_lara_col_default`, `dc_lara_col_roll` (`creature_sh4.S`) | El resto de tierra: deslizarse, rodar, pose de espera, y las acciones (empujar, recoger, palanca, llave, polea, especial, giro rápido, trepar dos clics); su colisión por defecto (16 estados), recoger, bengala, trepar, ascensor, choque, rodar. `ASMOFF5` 16, 32, 64, 128; `ASMOFF6` 128, 256, 512 (máscara nueva `TRX_DC_ASMOFF6`) | `[slide-verify]` etc. | — |
+| `dc_lara_compress`, `dc_lara_forward_jump`, `dc_lara_back_jump`, `dc_lara_side_jump`, `dc_lara_fall_back`, `dc_lara_fast_check`, `dc_lara_fast_dive`, `dc_lara_fast_fall`, `dc_lara_neutral_roll`, `dc_lara_col_fwd_jump`, `dc_lara_col_air`, `dc_lara_col_crouch_jump`, `dc_lara_col_up_jump` (`creature_sh4.S`) | Saltos (`lara/state/jump.c`, los 13) y su colisión (adelante, lateral y atrás, caer de espaldas, ángel, zambullida, caída rápida, agacharse para saltar, rodar neutral, arriba). `M_Reach` de colisión sigue en C. `ASMOFF5` 256-268435456 | `[fwdjump-verify]`, `[colfwdjump-verify]` etc.: ITEM, LARA_INFO, COLL_INFO y la cámara enteros | — |
+| `dc_lara_uw`, `dc_lara_surf`, `dc_lara_swim_misc`, `dc_lara_col_swim`, `dc_lara_col_surf` (`creature_sh4.S`) | Nado (`lara/state/swim.c`, los 12) y su colisión bajo el agua y en la superficie; `M_UWDeath` de colisión sigue en C. `ASMOFF5` 536870912, 1073741824, 2147483648; `ASMOFF6` 1, 2 | `[swim-verify]`, `[colswim-verify]` etc. | — |
+| `dc_lara_crawl`, `dc_lara_crouch`, `dc_lara_crouch_misc`, `dc_lara_col_crouch`, `dc_lara_col_crawl` (`creature_sh4.S`) | Agacharse y gatear (`lara/state/crouch.c`, los 12) y su colisión salvo `M_CrawlIdle` y `M_CrawlToClimb`. `ASMOFF6` 4, 8, 16, 32, 64 | `[crouchidle-verify]`, `[colcrouch-verify]` etc. | — |
+| `dc_lara_monkey`, `dc_lara_pole`, `dc_lara_rope`, `dc_lara_hang`, `dc_lara_col_monkey`, `dc_lara_col_pole`, `dc_lara_col_rope_idle`, `dc_lara_col_default`, `dc_lara_col_roll`, `dc_lara_col_death`, `dc_lara_col_slide`, `dc_lara_col_sprint_roll` (`creature_sh4.S`) | Barras de mono (estado, y colisión salvo `M_MonkeyIdle`), poste (estado y colisión), cuerda (estado, y colisión al sostenerse), colgarse y escaleras (salvo las esquinas), y el resto de la colisión de tierra (`lara/col/land.c` completo). `ASMOFF6` 1024-524288 | `[monkeyfwd-verify]`, `[colpoleidle-verify]` etc.; `M_PoleDown` de colisión sin comparación (su velocidad estática y su sonido) | — |
+Lara, lo que sigue en C (28/11/2026): de `lara/state/extra.c` 7 guiones de escena (escion,
+Midas x2, daga, casa al empezar y al terminar, rápidos: llaman inventario, música, interfaz,
+pieles; el respiro, el tren y la celda ya van en `dc_lara_extra_misc`, `ASMOFF6` 2147483648,
+sin comparación en verify) y `M_CrawlToClimb` de colisión (gateo a colgarse). `ASMOFF6`
+quedó lleno: lo próximo necesita una séptima máscara.
+`lara/col/climb.c` ya está entero: `dc_lara_col_hang` (colgarse, desplazarse, esquinas),
+`dc_lara_col_side_ladder`, `dc_lara_col_down_ladder`, `dc_lara_col_up_ladder`,
+`dc_lara_col_stance_ladder` (`ASMOFF6` 67108864-1073741824); el descenso de borde de
+`M_CrawlIdle` (`M_CQBack`). Los despachadores `Lara_State_Update` y `Lara_Col_Update`
+(tablas del catálogo) también. Ya en ASM además: las 4 esquinas (`dc_lara_corner`), las
+cámaras de muertes con guion (`dc_lara_extra_cam`, 9 estados), `M_Reach`, `M_CrawlIdle`,
+`M_MonkeyIdle` y `M_RopeSwing` de colisión (`ASMOFF6` 1048576-33554432; `M_RopeSwing` y
+`M_PoleDown` sin comparación en verify: estado de la cuerda y velocidad estáticos fuera de
+ITEM/LARA_INFO).
+
 Reglas del SH-4 que costaron tiempo:
 - Un inmediato (`add #n`, `mov #n`) va de -128 a 127: `add #128,r15` se ensambla como -128.
+  Lo mismo en una macro que lee una tabla con `mov #off,r0` + `@(r0,Rn)`: con `off` de 128
+  en adelante salta a cualquier parte (`dc_lara_col_run`, DC build 1222: excepción 0x180 en el
+  primer tick). Las macros de tabla llevan una rama para 128 o más.
 - `mov.l @(disp,Rn)` llega a 60 bytes; `mov.b`/`mov.w @(disp,Rn)` solo con R0 y desplazamientos
   de 15 y 30. Para más lejos: `mov #off,r0` + `@(r0,Rn)`, **que destruye R0**: no usarlo
   mientras R0 guarde un resultado (rompió las ventanas de portales).

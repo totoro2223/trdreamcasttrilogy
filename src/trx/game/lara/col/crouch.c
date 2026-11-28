@@ -8,6 +8,17 @@
 #include <trx/game/rooms/geometry.h>
 #include <trx/game/rooms/utils.h>
 
+#if defined(__DREAMCAST__)
+    #include <trx/core/log.h>
+
+    #include <stddef.h>
+    #include <string.h>
+extern uint32_t g_DC_AsmOff4;
+extern uint32_t g_DC_AsmOff5;
+extern uint32_t g_DC_AsmOff6;
+    #include <trx/game/camera.h>
+#endif
+
 // clang-format off
 #define M_CROUCH_RADIUS            200
 #define M_CRAWL_BACK_RADIUS        250
@@ -99,7 +110,19 @@ static void M_CrouchShift(ITEM *const item, COLL_INFO *const coll)
     Lara_Col_AlignToFloor(item, coll);
 }
 
-static void M_Crouch(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+static void M_CCInfo(ITEM *const item, COLL_INFO *const coll, const int32_t height)
+{
+    Collide_GetCollisionInfo(coll, item->pos, item->room_num, height);
+}
+
+static int32_t M_CCBadWay(const ITEM *const item, const int32_t angle)
+{
+    return M_IsBadDestination(item, (int16_t)angle) ? 1 : 0;
+}
+#endif
+
+static void M_CrouchC(ITEM *const item, COLL_INFO *const coll)
 {
     item->gravity = false;
     item->fall_speed = 0;
@@ -144,7 +167,123 @@ static void M_Crouch(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_CrouchRoll(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+_Static_assert(offsetof(COLL_INFO, radius) == 72 && COLL_TOP == 8 && COLL_CLAMP == 32, "dc_lara_col_crouch");
+// In assembly (creature_sh4.S, dc_lara_col_crouch). TRX_DC_ASMOFF6 bit 32 turns
+// it off.
+extern void dc_lara_col_crouch(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_Crouch(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 32u) != 0) {
+        M_CrouchC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[41] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        0,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&lara->is_crouched,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&coll->facing,
+        (uint32_t)M_CROUCH_RADIUS,
+        (uint32_t)STEPUP_HEIGHT,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)M_CCInfo,
+        (uint32_t)(-LARA_HEIGHT_CROUCH),
+        (uint32_t)Lara_Col_Fallen,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)Lara_Col_TestSlide,
+        (uint32_t)&lara->keep_crouched,
+        (uint32_t)M_CROUCH_CEILING_THRESHOLD,
+        (uint32_t)M_CrouchShift,
+        (uint32_t)&g_Config.gameplay.enable_toggle_crouch,
+        (uint32_t)&lara->crouching,
+        (uint32_t)&g_InputDB,
+        (uint32_t)&g_Input,
+        (uint32_t)&lara->water_status,
+        (uint32_t)LWS_WADE,
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)LA(LA_CROUCH_IDLE),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)LS(LS_STOP),
+        (uint32_t)&g_Config.gameplay.enable_responsive_crawl,
+        (uint32_t)(int32_t)LS(LS_CROUCH_TURN_LEFT),
+        (uint32_t)(int32_t)LS(LS_CROUCH_TURN_RIGHT),
+        (uint32_t)M_CCBadWay,
+        (uint32_t)&item->pos,
+        (uint32_t)&coll->old_pos,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)&item->speed,
+        (uint32_t)Lara_Col_AlignToFloor,
+    };
+    dc_lara_col_crouch(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_CrouchC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colcrouch-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colcrouch-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_Crouch M_CrouchC
+#endif
+
+static void M_CrouchRollC(ITEM *const item, COLL_INFO *const coll)
 {
     item->gravity = false;
     item->fall_speed = 0;
@@ -186,7 +325,121 @@ static void M_CrouchRoll(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_CrouchTurn(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_crouch). TRX_DC_ASMOFF6 bit 32 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_CrouchRoll(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 32u) != 0) {
+        M_CrouchRollC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[41] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        1,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&lara->is_crouched,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&coll->facing,
+        (uint32_t)M_CROUCH_RADIUS,
+        (uint32_t)STEPUP_HEIGHT,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)M_CCInfo,
+        (uint32_t)(-LARA_HEIGHT_CROUCH),
+        (uint32_t)Lara_Col_Fallen,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)Lara_Col_TestSlide,
+        (uint32_t)&lara->keep_crouched,
+        (uint32_t)M_CROUCH_CEILING_THRESHOLD,
+        (uint32_t)M_CrouchShift,
+        (uint32_t)&g_Config.gameplay.enable_toggle_crouch,
+        (uint32_t)&lara->crouching,
+        (uint32_t)&g_InputDB,
+        (uint32_t)&g_Input,
+        (uint32_t)&lara->water_status,
+        (uint32_t)LWS_WADE,
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)LA(LA_CROUCH_IDLE),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)LS(LS_STOP),
+        (uint32_t)&g_Config.gameplay.enable_responsive_crawl,
+        (uint32_t)(int32_t)LS(LS_CROUCH_TURN_LEFT),
+        (uint32_t)(int32_t)LS(LS_CROUCH_TURN_RIGHT),
+        (uint32_t)M_CCBadWay,
+        (uint32_t)&item->pos,
+        (uint32_t)&coll->old_pos,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)&item->speed,
+        (uint32_t)Lara_Col_AlignToFloor,
+    };
+    dc_lara_col_crouch(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_CrouchRollC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colcrouchroll-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colcrouchroll-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_CrouchRoll M_CrouchRollC
+#endif
+
+static void M_CrouchTurnC(ITEM *const item, COLL_INFO *const coll)
 {
     item->gravity = false;
     item->fall_speed = 0;
@@ -218,7 +471,179 @@ static void M_CrouchTurn(ITEM *const item, COLL_INFO *const coll)
     M_CrouchShift(item, coll);
 }
 
-static void M_CrawlIdle(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_crouch). TRX_DC_ASMOFF6 bit 32 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_CrouchTurn(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 32u) != 0) {
+        M_CrouchTurnC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[41] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        2,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&lara->is_crouched,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&coll->facing,
+        (uint32_t)M_CROUCH_RADIUS,
+        (uint32_t)STEPUP_HEIGHT,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)M_CCInfo,
+        (uint32_t)LARA_HEIGHT_CROUCH,
+        (uint32_t)Lara_Col_Fallen,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)Lara_Col_TestSlide,
+        (uint32_t)&lara->keep_crouched,
+        (uint32_t)M_CROUCH_CEILING_THRESHOLD,
+        (uint32_t)M_CrouchShift,
+        (uint32_t)&g_Config.gameplay.enable_toggle_crouch,
+        (uint32_t)&lara->crouching,
+        (uint32_t)&g_InputDB,
+        (uint32_t)&g_Input,
+        (uint32_t)&lara->water_status,
+        (uint32_t)LWS_WADE,
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)LA(LA_CROUCH_IDLE),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)LS(LS_STOP),
+        (uint32_t)&g_Config.gameplay.enable_responsive_crawl,
+        (uint32_t)(int32_t)LS(LS_CROUCH_TURN_LEFT),
+        (uint32_t)(int32_t)LS(LS_CROUCH_TURN_RIGHT),
+        (uint32_t)M_CCBadWay,
+        (uint32_t)&item->pos,
+        (uint32_t)&coll->old_pos,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)&item->speed,
+        (uint32_t)Lara_Col_AlignToFloor,
+    };
+    dc_lara_col_crouch(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_CrouchTurnC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colcrouchturn-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colcrouchturn-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_CrouchTurn M_CrouchTurnC
+#endif
+
+#if defined(__DREAMCAST__)
+// Crawling back from still: back, or down an edge behind her (M_CrawlIdle's).
+static void M_CQBack(ITEM *const item)
+{
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    int32_t h = Lara_CeilingFront(item, item->rot.y, -300, STEP_L / 2);
+    if (h == NO_HEIGHT || h > 256) {
+        return;
+    }
+
+    h = Lara_FloorFront(item, item->rot.y, -300);
+    if (h < 255 && h > -255 && Room_GetHeightType() != HT_BIG_SLOPE) {
+        item->goal_anim_state = LS(LS_CRAWL_BACK);
+        return;
+    }
+
+    if (g_Input.action && h > 768
+        && !M_HasStaticBehind(item, item->rot.y + DEG_180)) {
+        const XYZ_32 old_pos = item->pos;
+        const XYZ_16 old_rot = item->rot;
+
+        const DIRECTION dir = Math_GetDirection(item->rot.y);
+        switch (dir) {
+        case DIR_NORTH:
+            item->rot.y = 0;
+            item->pos.z = ROUND_TO_SECTOR(item->pos.z) + 225;
+            break;
+
+        case DIR_EAST:
+            item->rot.y = DEG_90;
+            item->pos.x = ROUND_TO_SECTOR(item->pos.x) + 225;
+            break;
+
+        case DIR_SOUTH:
+            item->rot.y = -DEG_180;
+            item->pos.z = ROUND_TO_SECTOR_END(item->pos.z) - 225;
+            break;
+
+        case DIR_WEST:
+            item->rot.y = -DEG_90;
+            item->pos.x = ROUND_TO_SECTOR_END(item->pos.x) - 225;
+            break;
+        default:
+            break;
+        }
+
+        h = Lara_FloorFront(item, item->rot.y, 0);
+        if (h > 255 || h < -255 || Room_GetHeightType() == HT_BIG_SLOPE) {
+            item->pos = old_pos;
+            item->rot = old_rot;
+        } else {
+            item->goal_anim_state = LS(LS_CRAWL_TO_CLIMB);
+            lara->crouching = false;
+        }
+    }
+}
+#endif
+
+static void M_CrawlIdleC(ITEM *const item, COLL_INFO *const coll)
 {
     item->gravity = false;
     item->fall_speed = 0;
@@ -340,7 +765,134 @@ static void M_CrawlIdle(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_CrawlForward(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_crawl_idle). TRX_DC_ASMOFF6 bit 2097152 turns
+// it off.
+extern void dc_lara_col_crawl_idle(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_CrawlIdle(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 2097152u) != 0) {
+        M_CrawlIdleC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[46] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CRAWL_TO_CLIMB)),
+        (uint32_t)&lara->is_crouched,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&coll->facing,
+        (uint32_t)M_CROUCH_RADIUS,
+        (uint32_t)M_CRAWL_BAD_POS,
+        (uint32_t)M_CRAWL_BAD_NEG,
+        (uint32_t)M_CRAWL_BAD_CEILING,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)M_CCInfo,
+        (uint32_t)LARA_HEIGHT_CROUCH,
+        (uint32_t)Lara_Col_CrawlTilt,
+        (uint32_t)Lara_Col_Fallen,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)&lara->keep_crouched,
+        (uint32_t)M_CROUCH_CEILING_THRESHOLD,
+        (uint32_t)M_CrouchShift,
+        (uint32_t)&g_Config.gameplay.enable_toggle_crouch,
+        (uint32_t)&lara->crouching,
+        (uint32_t)&g_Input,
+        (uint32_t)&g_InputDB,
+        (uint32_t)(int32_t)(LS(LS_CROUCH_IDLE)),
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)(LA(LA_CRAWL_IDLE)),
+        (uint32_t)(int32_t)(LA(LA_CROUCH_TO_CRAWL_END)),
+        (uint32_t)&g_Config.gameplay.enable_responsive_crawl,
+        (uint32_t)(int32_t)(LA(LA_CRAWL_FORWARD_TO_IDLE_END_LEFT)),
+        (uint32_t)(int32_t)(LA(LA_CRAWL_FORWARD_TO_IDLE_END_RIGHT)),
+        (uint32_t)Lara_FloorFront,
+        (uint32_t)Room_GetHeightType,
+        (uint32_t)HT_BIG_SLOPE,
+        (uint32_t)(int32_t)(LS(LS_CRAWL_FORWARD)),
+        (uint32_t)M_CQBack,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_CRAWL_TURN_LEFT)),
+        (uint32_t)(int32_t)(LS(LS_CRAWL_TURN_LEFT)),
+        (uint32_t)(int32_t)(LA(LA_CRAWL_TURN_RIGHT)),
+        (uint32_t)(int32_t)(LS(LS_CRAWL_TURN_RIGHT)),
+        (uint32_t)&item->current_anim_state,
+    };
+    dc_lara_col_crawl_idle(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_CrawlIdleC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colcrawlidle-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colcrawlidle-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_CrawlIdle M_CrawlIdleC
+#endif
+
+#if defined(__DREAMCAST__)
+static int32_t M_CKDeflect(ITEM *const item, COLL_INFO *const coll)
+{
+    return M_DeflectEdgeCrawl(item, coll) ? 1 : 0;
+}
+#endif
+
+static void M_CrawlForwardC(ITEM *const item, COLL_INFO *const coll)
 {
     item->gravity = false;
     item->fall_speed = 0;
@@ -375,7 +927,114 @@ static void M_CrawlForward(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_CrawlTurn(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_crawl). TRX_DC_ASMOFF6 bit 64 turns
+// it off.
+extern void dc_lara_col_crawl(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_CrawlForward(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 64u) != 0) {
+        M_CrawlForwardC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[33] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        0,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&lara->is_crouched,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&coll->facing,
+        (uint32_t)M_CROUCH_RADIUS,
+        (uint32_t)M_CRAWL_BAD_POS,
+        (uint32_t)M_CRAWL_BAD_NEG,
+        (uint32_t)M_CRAWL_BAD_CEILING,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)M_CCInfo,
+        (uint32_t)(-LARA_HEIGHT_CROUCH),
+        (uint32_t)Lara_Col_CrawlTilt,
+        (uint32_t)M_CKDeflect,
+        (uint32_t)M_CCBadWay,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)LS(LS_CRAWL_IDLE),
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)LA(LA_CRAWL_IDLE),
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)Lara_Col_Fallen,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)M_CrouchShift,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)Lara_Col_AlignToFloor,
+        (uint32_t)&g_Config.gameplay.fix_falling_glitch,
+        (uint32_t)&g_Config.gameplay.fix_descending_glitch,
+    };
+    dc_lara_col_crawl(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_CrawlForwardC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colcrawlfwd-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colcrawlfwd-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_CrawlForward M_CrawlForwardC
+#endif
+
+static void M_CrawlTurnC(ITEM *const item, COLL_INFO *const coll)
 {
     Collide_GetCollisionInfo(
         coll, item->pos, item->room_num, LARA_HEIGHT_CROUCH);
@@ -393,7 +1052,113 @@ static void M_CrawlTurn(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_CrawlBack(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_crawl). TRX_DC_ASMOFF6 bit 64 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_CrawlTurn(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 64u) != 0) {
+        M_CrawlTurnC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[33] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        2,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&lara->is_crouched,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&coll->facing,
+        (uint32_t)M_CROUCH_RADIUS,
+        (uint32_t)M_CRAWL_BAD_POS,
+        (uint32_t)M_CRAWL_BAD_NEG,
+        (uint32_t)M_CRAWL_BAD_CEILING,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)M_CCInfo,
+        (uint32_t)LARA_HEIGHT_CROUCH,
+        (uint32_t)Lara_Col_CrawlTilt,
+        (uint32_t)M_CKDeflect,
+        (uint32_t)M_CCBadWay,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)LS(LS_CRAWL_IDLE),
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)LA(LA_CRAWL_IDLE),
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)Lara_Col_Fallen,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)M_CrouchShift,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)Lara_Col_AlignToFloor,
+        (uint32_t)&g_Config.gameplay.fix_falling_glitch,
+        (uint32_t)&g_Config.gameplay.fix_descending_glitch,
+    };
+    dc_lara_col_crawl(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_CrawlTurnC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colcrawlturn-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colcrawlturn-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_CrawlTurn M_CrawlTurnC
+#endif
+
+static void M_CrawlBackC(ITEM *const item, COLL_INFO *const coll)
 {
     item->gravity = false;
     item->fall_speed = 0;
@@ -429,6 +1194,112 @@ static void M_CrawlBack(ITEM *const item, COLL_INFO *const coll)
         lara->move_angle = item->rot.y;
     }
 }
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_crawl). TRX_DC_ASMOFF6 bit 64 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_CrawlBack(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 64u) != 0) {
+        M_CrawlBackC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[33] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        1,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&lara->is_crouched,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)&item->rot.y,
+        (uint32_t)&coll->facing,
+        (uint32_t)M_CRAWL_BACK_RADIUS,
+        (uint32_t)M_CRAWL_BAD_POS,
+        (uint32_t)M_CRAWL_BAD_NEG,
+        (uint32_t)M_CRAWL_BAD_CEILING,
+        (uint32_t)((uint8_t *)coll + ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)),
+        (uint32_t)M_CCInfo,
+        (uint32_t)(-LARA_HEIGHT_CROUCH),
+        (uint32_t)Lara_Col_CrawlTilt,
+        (uint32_t)M_CKDeflect,
+        (uint32_t)M_CCBadWay,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)LS(LS_CRAWL_IDLE),
+        (uint32_t)Item_TestAnimEqual,
+        (uint32_t)(int32_t)LA(LA_CRAWL_IDLE),
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)Lara_Col_Fallen,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)M_CrouchShift,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)Lara_Col_AlignToFloor,
+        (uint32_t)&g_Config.gameplay.fix_falling_glitch,
+        (uint32_t)&g_Config.gameplay.fix_descending_glitch,
+    };
+    dc_lara_col_crawl(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_CrawlBackC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colcrawlback-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colcrawlback-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_CrawlBack M_CrawlBackC
+#endif
 
 static void M_CrawlToClimb(ITEM *const item, COLL_INFO *const coll)
 {

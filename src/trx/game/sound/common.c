@@ -1,6 +1,7 @@
 #include <trx/game/sound/common.h>
 
 #include <trx/av/audio.h>
+#include <stddef.h>
 #include <trx/config.h>
 #include <trx/core/log.h>
 #include <trx/core/math/geom.h>
@@ -740,11 +741,48 @@ void Sound_ResetAmbient(void)
     Sound_ResetSources();
 }
 
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_sound_update): the loop over the active
+// sounds; the handles and parameters stay in C. TRX_DC_ASMOFF4 bit 4 turns
+// it off.
+extern uint32_t g_DC_AsmOff4;
+extern void dc_sound_update(const uint32_t *b);
+_Static_assert(
+    sizeof(M_ACTIVE_SOUND) == 40 && offsetof(M_ACTIVE_SOUND, sample) == 4
+        && offsetof(M_ACTIVE_SOUND, handle) == 8
+        && offsetof(M_ACTIVE_SOUND, volume) == 12
+        && offsetof(M_ACTIVE_SOUND, pos_ptr) == 36
+        && sizeof(SAMPLE_MODE) == 4 && offsetof(SAMPLE_INFO, mode) % 4 == 0,
+    "M_ACTIVE_SOUND");
+
+static int32_t M_SoundPlaying(const int32_t handle)
+{
+    return Audio_Sample_IsPlaying(handle) ? 1 : 0;
+}
+#endif
+
 void Sound_UpdateEffects(void)
 {
     if (!Sound_IsInitialised()) {
         return;
     }
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 4) == 0) {
+        const uint32_t b[9] = {
+            (uint32_t)m_ActiveSounds,
+            M_MAX_ACTIVE_SOUNDS,
+            offsetof(SAMPLE_INFO, mode),
+            (uint32_t)g_TRVersion,
+            (uint32_t)M_CloseActiveSound,
+            (uint32_t)M_SyncActiveSoundHandle,
+            (uint32_t)M_ClearActiveSound,
+            (uint32_t)M_SoundPlaying,
+            (uint32_t)M_UpdateActiveSoundParams,
+        };
+        dc_sound_update(b);
+        return;
+    }
+#endif
     for (int32_t i = 0; i < M_MAX_ACTIVE_SOUNDS; i++) {
         M_ACTIVE_SOUND *const sound = &m_ActiveSounds[i];
         if (sound->sample == nullptr) {

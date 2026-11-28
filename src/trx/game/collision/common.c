@@ -12,6 +12,10 @@
 #include <trx/game/matrix.h>
 #include <trx/game/rooms.h>
 #include <trx/version.h>
+#include <trx/core/log.h>
+
+#include <stddef.h>
+#include <string.h>
 
 #define M_HEADROOM 160 // Additional collision space above Lara's head.
 #define M_CORNER_DISTANCE 250
@@ -345,7 +349,7 @@ void Collide_GetJointAbsPosition(
     Matrix_Pop();
 }
 
-void Collide_GetCollisionInfo(
+static void M_GetCollisionInfoC(
     COLL_INFO *const coll, const XYZ_32 pos, int16_t room_num,
     int32_t obj_height)
 {
@@ -602,6 +606,160 @@ void Collide_GetCollisionInfo(
         coll->coll_type = COLL_RIGHT;
         return;
     }
+}
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_coll_info): the quadrant, the probes, the
+// order of the sides and which way the item is pushed back; the floor data
+// of each probe is read here, by the C's own helpers. TRX_DC_ASMOFF3 bit
+// 1073741824 turns it off.
+extern uint32_t g_DC_AsmOff3;
+extern void dc_coll_info(const uint32_t *b);
+_Static_assert(
+    offsetof(COLL_INFO, side_front) == 12 && offsetof(COLL_INFO, side_right2) == 60
+        && offsetof(COLL_INFO, radius) == 72
+        && offsetof(COLL_INFO, bad_ceiling) == 84
+        && offsetof(COLL_INFO, shift) == 88
+        && offsetof(COLL_INFO, old_pos) == 100
+        && offsetof(COLL_INFO, facing) == 118
+        && offsetof(COLL_INFO, quadrant) == 120
+        && offsetof(COLL_INFO, coll_type) == 124 && sizeof(DIRECTION) == 4,
+    "COLL_INFO");
+
+// The middle: its floor and ceiling, their type and the tilt (lines of the C
+// above, between the sample and the probes).
+static void M_CIMid(
+    COLL_INFO *const coll, const int32_t *const s, const int32_t *const p,
+    int16_t *const room_num, const int32_t y)
+{
+    const XYZ_32 sample_pos = { .x = s[0], .y = s[1], .z = s[2] };
+    const SECTOR *const sector = Room_GetSector(sample_pos, room_num);
+    int32_t height = Room_GetHeight(sector, sample_pos);
+    const int32_t room_height = height;
+    if (height != NO_HEIGHT) {
+        height -= p[1];
+    }
+    int32_t ceiling = Room_GetCeiling(sector, sample_pos);
+    if (ceiling != NO_HEIGHT) {
+        ceiling -= y;
+    }
+    coll->side_mid.floor = height;
+    coll->side_mid.ceiling = ceiling;
+    coll->side_mid.type = Room_GetHeightType();
+    if (M_IsOnWalkable(sector, sample_pos, room_height)) {
+        coll->tilt = (XZ_16) {};
+    } else {
+        const ITEM *const lara_item = Lara_GetItem();
+        coll->tilt = Room_GetTiltType(
+            sector, (XYZ_32) { p[0], lara_item->pos.y, p[2] });
+    }
+}
+
+static void M_CIFill(
+    COLL_INFO *const coll, COLL_SIDE *const side, const int32_t *const p,
+    const int32_t *const probe, const int32_t obj_height,
+    int16_t *const room_num)
+{
+    M_FillSide(
+        coll, side, (XYZ_32) { p[0], p[1], p[2] },
+        (XZ_32) { .x = probe[0], .z = probe[1] }, obj_height, room_num);
+}
+
+static void M_CIBlock(
+    COLL_SIDE *const side, const int32_t *const p, const int32_t *const probe,
+    const int32_t obj_height, const int32_t room_num)
+{
+    M_BlockSideIfUnreachable(
+        side, (XYZ_32) { p[0], p[1], p[2] },
+        (XZ_32) { .x = probe[0], .z = probe[1] }, obj_height, room_num);
+}
+
+static void M_CIStatics(
+    COLL_INFO *const coll, const int32_t *const p, const int32_t static_room,
+    const int32_t obj_height, int16_t *const room_num, const int32_t y)
+{
+    const XYZ_32 pos = { p[0], p[1], p[2] };
+    if (Collide_CollideStaticObjects(coll, pos, static_room, obj_height)) {
+        const XYZ_32 test_pos = {
+            .x = pos.x + coll->shift.x,
+            .y = pos.y,
+            .z = pos.z + coll->shift.z,
+        };
+        const SECTOR *const sector = Room_GetSector(test_pos, room_num);
+        if (Room_GetHeight(sector, test_pos) < test_pos.y - WALL_L / 2
+            || Room_GetCeiling(sector, test_pos) > y) {
+            coll->shift.x = -coll->shift.x;
+            coll->shift.z = -coll->shift.z;
+        }
+    }
+}
+
+static int32_t M_CICorners(
+    const COLL_INFO *const coll, const int32_t *const p, const int32_t y,
+    const int32_t y_top, const int32_t room_num)
+{
+    return M_ArePS1CornersBlocked(
+               coll, (XYZ_32) { p[0], p[1], p[2] }, y, y_top, room_num)
+        ? 1
+        : 0;
+}
+
+static void M_GetCollisionInfoAsm(
+    COLL_INFO *const coll, const XYZ_32 pos, const int16_t room_num,
+    const int32_t obj_height)
+{
+    const int32_t p[3] = { pos.x, pos.y, pos.z };
+    const uint32_t b[14] = {
+        (uint32_t)coll,
+        (uint32_t)p,
+        (uint32_t)(int32_t)room_num,
+        (uint32_t)obj_height,
+        (uint32_t)Math_GetDirection,
+        (uint32_t)M_CIMid,
+        (uint32_t)Math_Sin,
+        (uint32_t)Math_Cos,
+        (uint32_t)M_CIFill,
+        (uint32_t)M_CIBlock,
+        (uint32_t)M_CIStatics,
+        (uint32_t)M_CICorners,
+        (uint32_t)Room_FindGridShift,
+        (uint32_t)g_TRVersion,
+    };
+    dc_coll_info(b);
+}
+#endif
+
+void Collide_GetCollisionInfo(
+    COLL_INFO *const coll, const XYZ_32 pos, const int16_t room_num,
+    const int32_t obj_height)
+{
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff3 & 1073741824) == 0) {
+    #if defined(DC_EMIT_VERIFY)
+        COLL_INFO want = *coll;
+        M_GetCollisionInfoC(&want, pos, room_num, obj_height);
+        M_GetCollisionInfoAsm(coll, pos, room_num, obj_height);
+        static uint32_t runs;
+        static uint32_t bad;
+        if (memcmp(&want, coll, sizeof(want)) != 0 && bad++ < 6) {
+            LOG_WARNING(
+                "[collinfo-verify] MISMATCH type %d/%d shift %d %d %d / %d %d "
+                "%d",
+                coll->coll_type, want.coll_type, coll->shift.x, coll->shift.y,
+                coll->shift.z, want.shift.x, want.shift.y, want.shift.z);
+        }
+        if (++runs % 2000 == 0) {
+            LOG_WARNING(
+                "[collinfo-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    #else
+        M_GetCollisionInfoAsm(coll, pos, room_num, obj_height);
+    #endif
+        return;
+    }
+#endif
+    M_GetCollisionInfoC(coll, pos, room_num, obj_height);
 }
 
 bool Collide_CollideStaticObjects(

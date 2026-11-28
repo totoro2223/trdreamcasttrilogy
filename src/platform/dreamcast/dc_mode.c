@@ -79,6 +79,9 @@ uint32_t g_DC_AsmOff = 0;
 // A second word of switches (TRX_DC_ASMOFF2), the first being full.
 uint32_t g_DC_AsmOff2 = 0;
 uint32_t g_DC_AsmOff3 = 0;
+uint32_t g_DC_AsmOff4 = 0;
+uint32_t g_DC_AsmOff5 = 0;
+uint32_t g_DC_AsmOff6 = 0;
 int32_t g_DC_TestFogStart = -1;
 int32_t g_DC_TestFogEnd = -1;
 int32_t g_DC_TestRoomCel = -1;
@@ -93,6 +96,7 @@ int32_t g_DC_TestLevelFrames = 0;
 int32_t g_DC_TestFire = 0;
 int32_t g_DC_TestTour = 0;
 int32_t g_DC_TestNoHud = 0;
+int32_t g_DC_TestEnv = 0;
 int32_t g_DC_TestShowFps = 0;
 int32_t g_DC_TestDebugKeys = 0;
 int32_t g_DC_TestGive = 0;

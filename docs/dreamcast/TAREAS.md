@@ -9,6 +9,16 @@ Lo hecho sin medir o sin ver está en [PRUEBAS_PENDIENTES.md](PRUEBAS_PENDIENTES
 
 Actualizado el 09/11/2026 (revisión de lo pendiente contra el código).
 
+**Lara en ASM, lo que falta** (28/11/2026, ver `MIGRACION_ASM.md`): la máscara
+`ASMOFF6` quedó llena (32 bits usados). Agregar una séptima, `g_DC_AsmOff7` /
+`TRX_DC_ASMOFF7`, como las anteriores (`dc_mode.c/h`, el `fscanf` de `ASMOFF.TXT` en
+`dc_main.c`, `make_disc.sh`), y con ella pasar a ASM lo que sigue en C: 7 guiones de
+`lara/state/extra.c` (escion, Midas x2, daga, casa al empezar y al terminar, rápidos),
+`M_CrawlToClimb` de colisión y el descenso de borde de `M_CrawlIdle` (`M_CQBack`).
+Además: nada de lo de Lara en ASM está probado en consola real; `M_PoleDown`,
+`M_RopeSwing` y los guiones del respiro, tren y celda no tienen comparación en verify;
+las escaleras, barras, poste y cuerda no se ejercitaron en las demos.
+
 **Memoria en sesiones largas** (niveles seguidos, cargar/guardar, cambio de
 juego, reinicio de nivel): plan completo de pruebas P1–P13 y correcciones
 M1–M13 en [PLAN_MEMORIA_SESIONES_LARGAS.md](PLAN_MEMORIA_SESIONES_LARGAS.md).

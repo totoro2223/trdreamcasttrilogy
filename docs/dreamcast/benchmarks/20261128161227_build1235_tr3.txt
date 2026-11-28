@@ -1,0 +1,159 @@
+﻿date 2026-11-28 16:12:27
+build DC build 1235
+game tr3
+demo 0
+mode 0 (640x480), shadows 5, bump 1, 30 fps
+frames 746 in 72815 ms
+fps avg 10.2, min 2.1, best frame 29.7 ms
+frame ms: median 66, 99% under 201, worst 473.7
+frames over 35 ms: 663 (88%)
+per frame, average / worst (ms, or counts and KiB):
+  logic  49.8 / 368.7
+  stage  10.9 / 48.9
+  pass   32.6 / 98.0
+  submit 0.2 / 0.9
+  map    3.8 / 28.9
+  mwait  0.0 / 0.0
+  wait   0.0 / 0.0
+  pvr    7.5 / 10.0
+  polys  650 / 1604
+  inst   29 / 61
+  verts  4751 / 14372
+  OP     49 / 147 KiB
+  TR     45 / 74 KiB
+  PT     0 / 0 KiB
+  MOD    0 / 0 KiB
+  xform  20.6 / 66.0
+probes, average per frame (us or counts):
+  ev=34 lua=0 rem=313 inp=370 items=5063 fx=3227 lara=8568 post=7561 end=37 ctrl=0
+  mctl=49698 flip=0 log=1 tcyc=2 tuvw=0 tcomp=25 vroom=2263 vobj=2466 vgen=22 soft=1893
+  emit=9913 cel=303 bump=444 envp=0 sscene=4346 spre=491 sbounds=430 ssky=0 sroom=34
+  sstat=42 sitem=2175 slara=2699 sfx=2687 spaint=0 sgflush=32472 sui=969 soflush=181
+  nrooms=3 llight=27 lshadow=0 lmesh=0 lwater=0 ljoint=0 lhair=460 lequip=106 lblend=0
+  troom=5640 tplain=7640 tgen=166 gown=22 genv=0 gfog=0 gbill=0 goth=0 equad=203 etri=258
+  eclip=30 eout=642 eback=612 msil=3656 mend=138 src0=32147 src1=0 src2=0 src3=143 src4=0
+  src5=0 src6=0 src7=0 src8=0 src9=0 plprep=46 pvol=294 ppsoft=119 pdrawi=31226 ptransp=60
+  pntransp=3 udraw=583 uops=0 ilight=22 lweld=0 aruns=0 afaces=0 acfaces=1286 aempty=0
+  rall=1474 rplain=0 rdyn=0 rflick=0 rvary=62 rnw=1016 rfog=0 rhit=739 ctest=0 chide=0
+  croom=0 qtest=0 qhide=0 otest=7 ohide=0 otime=15 ectl=0 ectln=0 edraw=1174 edrawn=0
+  ownf=22 owns=0 groom=0 gobj=0 gfogc=0 genvc=0 gother=0 iwalk=1827 imesh=92 eclipc=0
+  ebackc=0 dpre=82 dpost=1917 dtail=838 sefr=17 sfxm=206 sspk=2476 srope=1 sflare=0
+  mphase=25194 mlua=74 mbegin=19 mevict=2 ltarget=128 lsmash=3 lhairc=2381 bshadek=104
+  bshadeu=0 bshine=329 bflush=174 bfill=0 breset=0 bnobud=0 bpass=0 brooms=0 bpnear=0
+  bgrids=0 bgridg=3 naiinfo=84 nmood=592 nanim=172 closu=106 closn=1
+frame length histogram (ms: frames):
+  29:1 31:3 32:5 33:43 34:31 35:38 36:33 37:19 38:8 39:16 40:12 41:8 42:5 43:5 44:2 45:6
+  46:11 47:6 48:6 49:9 50:4 51:5 52:7 53:10 54:8 55:4 56:5 57:10 58:7 59:8 60:3 61:4 62:8
+  63:9 64:8 65:7 66:17 67:9 68:1 69:2 70:4 71:5 72:9 73:6 74:3 75:6 76:2 77:12 78:8 79:4
+  80:3 81:5 82:3 83:4 84:4 85:2 86:1 87:1 88:4 89:4 90:1 91:4 92:1 93:5 94:2 95:1 96:2 97:5
+  98:3 99:2 101:1 102:1 103:5 104:2 106:1 107:2 108:1 109:1 111:5 115:2 116:2 117:3 118:5
+  119:3 120:1 121:3 122:4 123:4 124:3 125:2 126:1 127:2 128:3 129:1 130:1 131:2 132:3 136:1
+  137:2 138:2 139:2 140:1 141:1 142:1 144:2 145:1 147:1 151:1 154:2 155:1 156:1 157:3 161:1
+  162:2 163:1 167:1 168:1 170:2 172:1 173:1 174:2 175:2 176:2 184:1 187:1 188:1 192:1 194:3
+  195:3 197:1 >200:114
+frame length by frame (ms), 24 a line, from the middle:
+ 0325: 42 37 37 37 37 37 78 42 36 49 43 37 58 56 86 74 78 103 83 65 77 97 83 66
+ 0349: 77 65 65 77 93 66 77 121 101 121 119 139 98 103 116 92 66 53 52 69 73 65 53 47
+ 0373: 72 93 97 97 118 91 131 123 127 98 118 115 137 118 106 111 108 82 66 66 74 85 67 63
+ 0397: 71 49 47 49 49 66 55 95 55 67 56 78 90 73 67 58 67 78 77 82 59 93 97 66
+ logic (1/4 ms) from frame 373: 137 138 207 206 255 208 255 255 255 211 255 255 222 255 255 242 238 211 147 146 146 19
+ stage (1/4 ms) from frame 373: 48 65 51 51 50 54 54 85 50 50 50 51 72 22 22 33 24 22 22 23 25 25 24 34
+ pass (1/4 ms) from frame 373: 88 156 116 116 116 89 89 114 115 115 114 112 242 113 110 155 159 79 79 80 110 110 110 1
+ map (1/4 ms) from frame 373: 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13
+ frame (ms) from frame 373: 72 93 97 97 118 91 131 123 127 98 118 115 137 118 106 111 108 82 66 66 74 85 67 63
+worst frames (60 ms or more), worst first, times in tenths of ms; under each, the probes over 1 ms:
+ #600 473ms logic 3687 stage 234 pass 762 submit 4 map 47 mwait 0 wait 0 pvr 75 polys 1330 inst 42 verts 14338
+    rem=1167 inp=1370 items=38020 fx=10258 lara=30151 post=38506 mctl=366762 vroom=11076
+    vobj=3262 soft=9109 emit=26353 sscene=7298 sitem=8089 slara=1758 sfx=11373 sgflush=76061
+    troom=22943 tplain=9809 eout=3104 eback=1353 msil=4588 src0=75876 pdrawi=75482 acfaces=3643
+    rall=6813 rnw=4788 rhit=3327 edraw=7824 iwalk=7636 dpost=9149 sspk=11276 mphase=119825
+    lhairc=7453 nmood=5337
+ #576 378ms logic 2509 stage 255 pass 968 submit 5 map 48 mwait 0 wait 0 pvr 75 polys 1411 inst 53 verts 10768
+    rem=1084 inp=1246 items=45349 fx=20388 lara=31557 post=37997 mctl=250854 vroom=7070
+    vobj=3698 soft=22343 emit=21182 sscene=5482 sitem=9998 slara=1696 sfx=6313 sgflush=96644
+    troom=21754 tplain=9817 eout=1461 eback=1530 msil=4639 src0=96455 pdrawi=95398 acfaces=2864
+    rall=5376 rnw=4444 rhit=3103 edraw=7038 iwalk=8193 dpost=22384 sspk=6210 mphase=137933
+    ltarget=2840 lhairc=7439 nmood=4690 closu=1135
+ #601 360ms logic 2651 stage 218 pass 686 submit 4 map 48 mwait 0 wait 0 pvr 75 polys 1086 inst 29 verts 13174
+    rem=1517 inp=1743 items=33762 fx=11496 lara=36369 post=22307 mctl=265046 vroom=10652
+    vobj=2522 soft=8913 emit=23292 sscene=5430 sitem=8016 slara=1811 sfx=9743 sgflush=68493
+    troom=22397 tplain=7760 eout=3197 eback=1044 msil=4632 src0=68305 pdrawi=68112 acfaces=3303
+    rall=6674 rnw=4788 rhit=3327 edraw=7752 iwalk=7562 dpost=8932 sspk=9645 mphase=107641
+    lhairc=7125 nmood=6839 nanim=1083
+ #720 359ms logic 2906 stage 233 pass 408 submit 2 map 48 mwait 0 wait 0 pvr 75 polys 635 inst 28 verts 5904
+    items=14601 fx=20492 lara=30002 post=20335 mctl=288763 vroom=3254 vobj=2650 soft=5000
+    emit=9196 sscene=7100 sitem=8052 slara=1867 sfx=11067 sgflush=40629 troom=11522 tplain=8153
+    eout=1324 msil=4680 src0=40425 pdrawi=38733 acfaces=1544 rall=2375 rnw=1880 rhit=1317
+    edraw=7833 iwalk=7657 dpost=5020 sspk=10983 mphase=87280 mlua=10179 lhairc=3753
+ #599 335ms logic 1829 stage 489 pass 980 submit 4 map 48 mwait 0 wait 0 pvr 75 polys 1350 inst 43 verts 14372
+    items=37818 fx=6638 lara=32901 post=12936 mctl=182790 vroom=11076 vobj=3296 soft=8272
+    emit=27064 sscene=5482 sbounds=9595 sitem=7255 slara=1821 sfx=28294 sgflush=97859
+    troom=20035 tplain=9936 eout=3037 eback=1446 msil=4679 src0=84933 pvol=12897 pdrawi=84525
+    acfaces=3680 rall=6398 rnw=4186 rhit=2912 edraw=6991 iwalk=6840 dpost=8307 sfxm=10416
+    sspk=17874 mphase=92382 lhairc=5447 nmood=3883
+ #578 329ms logic 2293 stage 314 pass 631 submit 4 map 48 mwait 0 wait 0 pvr 75 polys 1174 inst 51 verts 9146
+    rem=1074 inp=1245 items=25633 fx=10728 lara=25850 post=27308 mctl=229235 vroom=5620
+    vobj=3394 soft=8782 emit=17120 sscene=5451 sitem=15190 slara=3152 sfx=6735 sgflush=62897
+    troom=16388 tplain=10115 eout=1540 eback=1114 msil=4693 src0=62699 pdrawi=61072
+    acfaces=2404 rall=4070 rnw=3244 rhit=2286 edraw=6992 iwalk=13900 dpost=8809 sspk=6642
+    mphase=92152 ltarget=2940 lhairc=6196 nmood=4933
+ #579 322ms logic 2254 stage 308 pass 606 submit 4 map 48 mwait 0 wait 0 pvr 75 polys 1174 inst 53 verts 7990
+    rem=1084 inp=1242 items=25295 fx=10541 lara=40436 post=33210 mctl=225378 vroom=4404
+    vobj=3454 soft=8760 emit=14972 sscene=5464 sitem=15272 slara=3070 sfx=6512 sgflush=60473
+    troom=16034 tplain=10341 eback=1081 msil=4684 src0=60274 pdrawi=58781 acfaces=2093
+    rall=3630 rnw=3244 rhit=2286 edraw=7021 iwalk=13916 dpost=8793 sspk=6405 mphase=112120
+    ltarget=2955 lhairc=10106 nmood=4884
+ #575 321ms logic 2015 stage 419 pass 729 submit 5 map 47 mwait 0 wait 0 pvr 75 polys 1384 inst 53 verts 10768
+    inp=1121 items=31374 fx=10261 lara=32140 post=23639 mctl=201455 vroom=7070 vobj=3698
+    soft=10203 emit=21102 sscene=5494 sitem=10934 slara=11979 sfx=11319 sgflush=72796
+    lhair=9265 troom=21867 tplain=9757 eout=1401 eback=1592 msil=4621 src0=72606 pdrawi=71406
+    acfaces=2854 rall=5376 rnw=4444 rhit=3103 edraw=7806 iwalk=8929 dpost=10236 sspk=11220
+    mphase=99780 ltarget=2807 lhairc=8167 nmood=4380 closu=1494
+ #577 320ms logic 2223 stage 325 pass 603 submit 4 map 47 mwait 0 wait 0 pvr 75 polys 1137 inst 55 verts 8266
+    rem=1185 inp=1370 items=27115 fx=11286 lara=25842 post=31187 mctl=222243 vroom=4404
+    vobj=3730 soft=8517 emit=15399 sscene=5421 sitem=17982 slara=1745 sfx=6960 sgflush=60139
+    troom=15535 tplain=10085 eback=1202 msil=4576 src0=59942 pdrawi=58961 acfaces=2157
+    rall=3548 rnw=3104 rhit=2174 edraw=7016 iwalk=15847 dpost=8558 sspk=6857 mphase=98341
+    ltarget=3658 lhairc=5980 nmood=5216 closu=1531
+ #581 313ms logic 2132 stage 362 pass 588 submit 4 map 47 mwait 0 wait 0 pvr 75 polys 1162 inst 47 verts 7984
+    rem=1001 inp=1121 items=32340 fx=9936 lara=43026 post=23672 mctl=213149 vroom=4584
+    vobj=3400 soft=8742 emit=15165 sscene=5365 sitem=16037 slara=3112 sfx=11249 sgflush=58635
+    troom=15798 tplain=10080 eout=1012 eback=1100 msil=4601 src0=58445 pdrawi=56805
+    acfaces=2100 rall=3709 rnw=3244 rhit=2286 edraw=7757 iwalk=14604 dpost=8776 sspk=11156
+    mphase=111389 ltarget=14029 lhairc=8282 nmood=4271 nanim=11020 closu=12237
+ #573 311ms logic 2043 stage 318 pass 696 submit 5 map 49 mwait 0 wait 0 pvr 75 polys 1377 inst 54 verts 10534
+    inp=1141 items=23400 fx=9866 lara=30743 post=33857 mctl=204263 vroom=7006 vobj=3528
+    soft=8545 emit=20961 sscene=5588 sitem=10834 slara=1909 sfx=11407 sgflush=69466 troom=20357
+    tplain=9541 eout=1305 eback=1521 msil=4766 src0=69252 pdrawi=68073 acfaces=2776 rall=5093
+    rnw=4112 rhit=2852 edraw=7774 iwalk=8914 dpost=8573 sspk=11285 mphase=100245 ltarget=3503
+    lhairc=6888 nmood=4400 closu=2561
+ #583 305ms logic 2104 stage 309 pass 586 submit 4 map 47 mwait 0 wait 0 pvr 75 polys 1167 inst 46 verts 8018
+    inp=1121 items=32931 fx=9171 lara=29999 post=33932 mctl=210304 vroom=4584 vobj=3434
+    soft=8570 emit=15627 sscene=5360 sitem=15905 slara=1948 sfx=7381 sgflush=58463 troom=15589
+    tplain=9882 eback=1205 msil=4589 src0=57993 pdrawi=56587 acfaces=2112 rall=3709 rnw=3244
+    rhit=2286 edraw=6990 iwalk=14519 dpost=8607 sspk=7268 mphase=108413 ltarget=3364
+    lhairc=7417 nmood=4381 closu=1436
+ #602 303ms logic 2315 stage 129 pass 541 submit 3 map 48 mwait 0 wait 0 pvr 75 polys 924 inst 26 verts 10412
+    rem=1166 inp=1401 items=26898 fx=8777 lara=37770 post=28381 mctl=231397 vroom=8100
+    vobj=2312 soft=4843 emit=18304 sscene=5358 slara=1843 sfx=4823 sgflush=53996 troom=19064
+    tplain=7041 eout=2240 msil=4639 src0=53846 pdrawi=53731 acfaces=2577 rall=5196 rnw=3904
+    rhit=2734 dpost=4867 sspk=4735 mphase=104751 lhairc=5559 nmood=5286
+ #585 302ms logic 1990 stage 354 pass 631 submit 4 map 48 mwait 0 wait 0 pvr 75 polys 1125 inst 47 verts 9292
+    inp=1119 items=33252 fx=8483 lara=28921 post=24269 mctl=198970 vroom=5852 vobj=3440
+    soft=11157 emit=17883 sscene=5428 sitem=16774 slara=1947 sfx=10456 sgflush=62964
+    troom=15911 tplain=9608 eout=1472 eback=1183 msil=4657 src0=62774 pdrawi=61775 acfaces=2439
+    rall=4148 rnw=3244 rhit=2286 edraw=7739 iwalk=15280 dpost=11192 sspk=10349 mphase=97298
+    ltarget=2680 lhairc=7097 nmood=4307 closu=1033
+ #721 302ms logic 2287 stage 218 pass 471 submit 1 map 48 mwait 0 wait 0 pvr 75 polys 425 inst 17 verts 4766
+    rem=1169 inp=1370 items=22498 fx=25928 lara=39350 post=14557 mctl=228617 vroom=3254
+    vobj=1512 soft=3281 emit=6828 sscene=5283 sitem=7291 slara=3500 sfx=6598 sgflush=46956
+    troom=11508 tplain=4638 eout=1215 msil=4686 src0=46766 pdrawi=29861 acfaces=1174 rall=2375
+    rnw=1880 rhit=1317 edraw=6995 iwalk=6883 dpost=3295 sspk=6509 mphase=105233 lhairc=10813
+    nmood=1263
+ #582 301ms logic 2006 stage 367 pass 591 submit 4 map 48 mwait 0 wait 0 pvr 75 polys 1165 inst 48 verts 8054
+    rem=1076 inp=1251 items=25131 fx=10434 lara=32549 post=14842 mctl=200531 vroom=4584
+    vobj=3470 soft=8583 emit=15302 sscene=5396 sitem=16645 slara=3083 sfx=11114 sgflush=58918
+    troom=15799 tplain=10207 eback=1165 msil=4623 src0=58729 pdrawi=57120 acfaces=2112
+    rall=3709 rnw=3244 rhit=2286 edraw=7728 iwalk=15229 dpost=8613 sspk=11001 mphase=85591
+    ltarget=3438 lhairc=8769 nmood=4858 closu=1524
+summary: BENCH 746 frames  avg 10.2 fps  min 2.1  slow 88% | logic 49.8 stage 10.9 pass 32.6 map 3.8 pvr 7.5 ms

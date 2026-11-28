@@ -1107,6 +1107,9 @@ static void M_Chase(const ITEM *const item)
     M_Move(&target, speed);
 }
 
+#if defined(__DREAMCAST__)
+static void M_Water(GAME_VECTOR *target, int32_t water_height);
+#endif
 static void M_Combat(const ITEM *const item)
 {
     g_Camera.target.z = item->pos.z;
@@ -1133,6 +1136,9 @@ static void M_Combat(const ITEM *const item)
         const ITEM *const lara_item = Lara_GetItem();
         const int32_t water_height =
             lara_info->water_surface_dist + lara_item->pos.y;
+#if defined(__DREAMCAST__)
+        M_Water(&target, water_height);
+#else
         if (g_Camera.target.y > water_height && water_height > target.y) {
             target.y = lara_info->water_surface_dist + lara_item->pos.y;
             target.z = g_Camera.target.z
@@ -1144,6 +1150,7 @@ static void M_Combat(const ITEM *const item)
                     * (target.x - g_Camera.target.x)
                     / (target.y - g_Camera.target.y);
         }
+#endif
     }
 
     M_SmartShift(&target, M_Shift);
@@ -1221,7 +1228,7 @@ static void M_Look(const ITEM *const item)
     g_Camera.debuff = 5;
 }
 
-static void M_ClampResult(void)
+static void M_ClampResultC(void)
 {
     XYZ_32 *const pos = &g_Camera.interp.result.pos;
     const int32_t shift = g_Camera.interp.result.shift;
@@ -1252,6 +1259,155 @@ finish:
         (XYZ_32) { pos->x, pos->y + shift, pos->z }, &g_Camera.interp.room_num);
 }
 
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_cam_clamp_result); TRX_DC_ASMOFF3 bit
+// 268435456 turns it off (with the head, the water and the TR3 pieces).
+extern void dc_cam_clamp_result(const uint32_t *b);
+extern void dc_cam_water(GAME_VECTOR *target, const int32_t *centre, int32_t wh);
+_Static_assert(
+    offsetof(CAMERA_INFO, interp.result.pos) % 4 == 0
+        && offsetof(CAMERA_INFO, pos) % 4 == 0,
+    "camera positions");
+
+static const SECTOR *M_CRSec(const int32_t room, const int32_t x, const int32_t z)
+{
+    return Room_GetWorldSector(Room_Get(room), x, z);
+}
+
+static const BOX_INFO *M_CRBox(const SECTOR *const sector)
+{
+    return sector->box == NO_BOX ? nullptr : Box_GetBox(sector->box);
+}
+
+static void M_CRHC(
+    const SECTOR *const sector, const int32_t *const p, int32_t *const out)
+{
+    const XYZ_32 pos = { .x = p[0], .y = p[1], .z = p[2] };
+    out[0] = Room_GetHeightEx(
+        sector, pos, &(ROOM_HEIGHT_CTX) { .fix_tilts = true });
+    out[1] = Room_GetCeilingEx(
+        sector, pos, &(ROOM_HEIGHT_CTX) { .fix_tilts = true });
+}
+
+    #if defined(DC_EMIT_VERIFY)
+static void M_WaterSelfTest(void);
+    #endif
+
+static void M_ClampResult(void)
+{
+    if ((g_DC_AsmOff3 & 268435456) != 0) {
+        M_ClampResultC();
+        return;
+    }
+    const uint32_t b[8] = {
+        (uint32_t)&g_Camera.interp.result.pos,
+        (uint32_t)g_Camera.interp.result.shift,
+        (uint32_t)&g_Camera.interp.room_num,
+        (uint32_t)&g_Camera.pos.pos,
+        (uint32_t)M_CRSec,
+        (uint32_t)M_CRBox,
+        (uint32_t)M_CRHC,
+        (uint32_t)M_SSSec,
+    };
+    #if defined(DC_EMIT_VERIFY)
+    M_WaterSelfTest();
+    const XYZ_32 pos_in = g_Camera.interp.result.pos;
+    const int16_t room_in = g_Camera.interp.room_num;
+    M_ClampResultC();
+    const XYZ_32 pos_want = g_Camera.interp.result.pos;
+    const int16_t room_want = g_Camera.interp.room_num;
+    g_Camera.interp.result.pos = pos_in;
+    g_Camera.interp.room_num = room_in;
+    dc_cam_clamp_result(b);
+    static uint32_t runs;
+    static uint32_t bad;
+    if ((memcmp(&pos_want, &g_Camera.interp.result.pos, sizeof(XYZ_32)) != 0
+         || room_want != g_Camera.interp.room_num)
+        && bad++ < 6) {
+        LOG_WARNING("[camclampres-verify] MISMATCH");
+    }
+    if (++runs % 1000 == 0) {
+        LOG_WARNING(
+            "[camclampres-verify] %u runs, %u bad", (unsigned)runs,
+            (unsigned)bad);
+    }
+    #else
+    dc_cam_clamp_result(b);
+    #endif
+}
+
+static void M_WaterC(GAME_VECTOR *const target, const int32_t water_height)
+{
+    if (g_Camera.target.y > water_height && water_height > target->y) {
+        target->y = water_height;
+        target->z = g_Camera.target.z
+            + (water_height - g_Camera.target.y) * (target->z - g_Camera.target.z)
+                / (target->y - g_Camera.target.y);
+        target->x = g_Camera.target.x
+            + (water_height - g_Camera.target.y) * (target->x - g_Camera.target.x)
+                / (target->y - g_Camera.target.y);
+    }
+}
+
+    #if defined(DC_EMIT_VERIFY)
+static void M_WaterSelfTest(void)
+{
+    static bool tested;
+    if (!tested) {
+        // Random cases once: the tour is hardly ever in combat under water.
+        tested = true;
+        const GAME_VECTOR keep = g_Camera.target;
+        uint32_t seed = 99;
+        uint32_t bad = 0;
+        for (int32_t i = 0; i < 100000; i++) {
+            int32_t r[7];
+            for (int32_t k = 0; k < 7; k++) {
+                seed = seed * 1103515245u + 12345u;
+                r[k] = (int32_t)(seed >> 9) % 40000 - 20000;
+            }
+            g_Camera.target.pos = (XYZ_32) { r[0], r[1], r[2] };
+            GAME_VECTOR a = { .pos = { r[3], r[4], r[5] } };
+            GAME_VECTOR c = a;
+            M_WaterC(&c, r[6]);
+            dc_cam_water(&a, &g_Camera.target.x, r[6]);
+            if (memcmp(&a.pos, &c.pos, sizeof(XYZ_32)) != 0 && bad++ < 6) {
+                LOG_WARNING("[camwater-verify] MISMATCH self-test");
+            }
+        }
+        g_Camera.target = keep;
+        LOG_WARNING("[camwater-verify] self-test 100000, %u bad", (unsigned)bad);
+    }
+}
+    #endif
+
+static void M_Water(GAME_VECTOR *const target, const int32_t water_height)
+{
+    if ((g_DC_AsmOff3 & 268435456) != 0) {
+        M_WaterC(target, water_height);
+        return;
+    }
+    #if defined(DC_EMIT_VERIFY)
+    GAME_VECTOR want = *target;
+    M_WaterC(&want, water_height);
+    dc_cam_water(target, &g_Camera.target.x, water_height);
+    static uint32_t runs;
+    static uint32_t bad;
+    if (memcmp(&want, target, sizeof(want)) != 0 && bad++ < 6) {
+        LOG_WARNING("[camwater-verify] MISMATCH");
+    }
+    if (++runs % 100 == 0) {
+        LOG_WARNING(
+            "[camwater-verify] %u runs, %u bad", (unsigned)runs,
+            (unsigned)bad);
+    }
+    #else
+    dc_cam_water(target, &g_Camera.target.x, water_height);
+    #endif
+}
+#else
+    #define M_ClampResult M_ClampResultC
+#endif
+
 static void M_Reset(void)
 {
     const ITEM *const lara_item = Lara_GetItem();
@@ -1276,41 +1432,7 @@ static void M_Update(
 
     if (g_Camera.item != nullptr && !fixed_camera) {
         bounds = Item_GetBoundsAccurate(g_Camera.item);
-
-        const int32_t dx = g_Camera.item->pos.x - item->pos.x;
-        const int32_t dz = g_Camera.item->pos.z - item->pos.z;
-        const int32_t shift = Math_Sqrt(SQUARE(dx) + SQUARE(dz));
-        int16_t angle = Math_Atan(dz, dx) - item->rot.y;
-
-        int16_t tilt = Math_Atan(
-            shift,
-            target_y - (bounds->min.y + bounds->max.y) / 2
-                - g_Camera.item->pos.y);
-        angle >>= 1;
-        tilt >>= 1;
-
-        if (angle > CAMERA_MIN_HEAD_ROTATION && angle < CAMERA_MAX_HEAD_ROTATION
-            && tilt > CAMERA_MIN_HEAD_TILT && tilt < CAMERA_MAX_HEAD_TILT) {
-            LARA_INFO *const lara_info = Lara_GetLaraInfo();
-            int16_t change = angle - lara_info->head_rot.y;
-            if (change > CAMERA_HEAD_TURN) {
-                lara_info->head_rot.y += CAMERA_HEAD_TURN;
-            } else if (change < -CAMERA_HEAD_TURN) {
-                lara_info->head_rot.y -= CAMERA_HEAD_TURN;
-            } else {
-                lara_info->head_rot.y = angle;
-            }
-
-            change = tilt - lara_info->head_rot.x;
-            if (change > CAMERA_HEAD_TURN) {
-                lara_info->head_rot.x += CAMERA_HEAD_TURN;
-            } else if (change < -CAMERA_HEAD_TURN) {
-                lara_info->head_rot.x -= CAMERA_HEAD_TURN;
-            } else {
-                lara_info->head_rot.x += change;
-            }
-            lara_info->torso_rot.x = lara_info->head_rot.x;
-            lara_info->torso_rot.y = lara_info->head_rot.y;
+        if (Camera_TurnHead(item, bounds, target_y)) {
             g_Camera.type = CAM_LOOK;
             g_Camera.item->looked_at = true;
         }

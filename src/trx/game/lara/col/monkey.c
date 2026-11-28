@@ -6,6 +6,16 @@
 #include <trx/game/lara/util.h>
 #include <trx/game/rooms.h>
 
+#if defined(__DREAMCAST__)
+    #include <trx/core/log.h>
+
+    #include <stddef.h>
+    #include <string.h>
+extern uint32_t g_DC_AsmOff4;
+extern uint32_t g_DC_AsmOff5;
+extern uint32_t g_DC_AsmOff6;
+#endif
+
 // clang-format off
 #define M_MONKEY_RADIUS          100
 #define M_MONKEY_HEIGHT          600
@@ -198,7 +208,18 @@ static bool M_HandleIdleState(ITEM *const item, COLL_INFO *const coll)
     return true;
 }
 
-static void M_MonkeyIdle(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// Whether the pull up may begin now: the animation lets her from its frame.
+static int32_t M_MIAllowed(const ITEM *const item)
+{
+    const ANIM *const anim = Item_GetAnim(item);
+    const int16_t min_change_frame =
+        Anim_GetMinimumChangeFrame(anim, item->goal_anim_state);
+    return min_change_frame < 0 || item->frame_num < min_change_frame ? 0 : 1;
+}
+#endif
+
+static void M_MonkeyIdleC(ITEM *const item, COLL_INFO *const coll)
 {
     if (M_HandleIdleState(item, coll)) {
         return;
@@ -259,7 +280,125 @@ static void M_MonkeyIdle(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_MonkeyForward(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+_Static_assert(offsetof(COLL_INFO, side_left2.floor) == 48 && offsetof(COLL_INFO, side_right2.floor) == 60 && sizeof(((COLL_INFO *)0)->hit_static) == 1, "dc_lara_col_monkey_idle");
+// In assembly (creature_sh4.S, dc_lara_col_monkey_idle). TRX_DC_ASMOFF6 bit 4194304 turns
+// it off.
+extern void dc_lara_col_monkey_idle(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_MonkeyIdle(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 4194304u) != 0) {
+        M_MonkeyIdleC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[22] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        (uint32_t)M_HandleIdleState,
+        (uint32_t)Lara_Col_HangTest,
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)(int32_t)(LS(LS_MONKEY_IDLE)),
+        (uint32_t)&g_Input,
+        (uint32_t)&coll->hit_static,
+        (uint32_t)(int32_t)(LS(LS_GYMNAST)),
+        (uint32_t)(int32_t)(LS(g_Config.gameplay.enable_fast_pull_up ? LS_FAST_PULL_UP : LS_PULL_UP)),
+        (uint32_t)M_MIAllowed,
+        (uint32_t)M_CanClimb,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)(LS(LS_HANG)),
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_LADDER_UP_HANGING)),
+        (uint32_t)(int32_t)(LS(LS_CLIMB_TO_CRAWL)),
+        (uint32_t)&item->required_anim_state,
+        (uint32_t)(int32_t)(LS(LS_CROUCH_IDLE)),
+        (uint32_t)Lara_Col_GetShimmyState,
+        (uint32_t)LS_SHIMMY_LEFT,
+        (uint32_t)LS_SHIMMY_RIGHT,
+    };
+    dc_lara_col_monkey_idle(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_MonkeyIdleC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colmonkeyidle-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colmonkeyidle-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_MonkeyIdle M_MonkeyIdleC
+#endif
+
+#if defined(__DREAMCAST__)
+static int32_t M_MCSwing(const ITEM *const item)
+{
+    return M_CanMonkeySwing(item->pos, item->room_num) ? 1 : 0;
+}
+
+static void M_MCInfo(
+    ITEM *const item, COLL_INFO *const coll, const int32_t angle,
+    const int32_t bad_neg, const int32_t walls)
+{
+    M_GetMonkeyCollisionInfo(item, coll, (int16_t)angle, bad_neg, walls != 0);
+}
+
+static int32_t M_MCSide(
+    ITEM *const item, COLL_INFO *const coll, const int32_t delta,
+    const int32_t is_right)
+{
+    return M_TestMonkeySide(item, coll, (int16_t)delta, is_right != 0) ? 1 : 0;
+}
+#endif
+
+static void M_MonkeyForwardC(ITEM *const item, COLL_INFO *const coll)
 {
     if (item->current_anim_state != LS(LS_MONKEY_ROLL)
         && (!g_Input.action || !M_CanMonkeySwing(item->pos, item->room_num))) {
@@ -299,7 +438,112 @@ static void M_MonkeyForward(ITEM *const item, COLL_INFO *const coll)
     Lara_Col_MonkeySwingSnap(item);
 }
 
-static void M_MonkeySide(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+_Static_assert(offsetof(COLL_INFO, side_left2.ceiling) == 52 && offsetof(COLL_INFO, side_right2.ceiling) == 64 && offsetof(COLL_INFO, side_front.ceiling) == 16 && COLL_FRONT == 1, "dc_lara_col_monkey");
+// In assembly (creature_sh4.S, dc_lara_col_monkey). TRX_DC_ASMOFF6 bit 262144 turns
+// it off.
+extern void dc_lara_col_monkey(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_MonkeyForward(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 262144u) != 0) {
+        M_MonkeyForwardC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[30] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        0,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)LS(LS_MONKEY_ROLL),
+        (uint32_t)&g_Input,
+        (uint32_t)M_MCSwing,
+        (uint32_t)M_MonkeySwingFall,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&item->speed,
+        (uint32_t)M_MCInfo,
+        (uint32_t)&item->rot.y,
+        (uint32_t)NO_BAD_NEG,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)M_MONKEY_CEILING_SHIFT,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)LA(LA_MONKEY_IDLE),
+        (uint32_t)(int32_t)LS(LS_MONKEY_IDLE),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)Lara_Col_MonkeySwingSnap,
+        (uint32_t)&g_Config.gameplay.enable_monkey_bar_edge_deflect,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)LARA_DEFLECT_ANGLE,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)(int32_t)M_CAM_MONKEY_ELEVATION,
+        (uint32_t)(int32_t)LS(LS_MONKEY_RIGHT),
+        (uint32_t)M_MCSide,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)(-STEPUP_HEIGHT),
+    };
+    dc_lara_col_monkey(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_MonkeyForwardC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colmonkeyfwd-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colmonkeyfwd-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_MonkeyForward M_MonkeyForwardC
+#endif
+
+static void M_MonkeySideC(ITEM *const item, COLL_INFO *const coll)
 {
     if (!g_Input.action || !M_CanMonkeySwing(item->pos, item->room_num)) {
         M_MonkeySwingFall(item);
@@ -326,7 +570,110 @@ static void M_MonkeySide(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_MonkeyTurn(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_monkey). TRX_DC_ASMOFF6 bit 262144 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_MonkeySide(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 262144u) != 0) {
+        M_MonkeySideC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[30] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        1,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)LS(LS_MONKEY_ROLL),
+        (uint32_t)&g_Input,
+        (uint32_t)M_MCSwing,
+        (uint32_t)M_MonkeySwingFall,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&item->speed,
+        (uint32_t)M_MCInfo,
+        (uint32_t)&item->rot.y,
+        (uint32_t)NO_BAD_NEG,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)M_MONKEY_CEILING_SHIFT,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)LA(LA_MONKEY_IDLE),
+        (uint32_t)(int32_t)LS(LS_MONKEY_IDLE),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)Lara_Col_MonkeySwingSnap,
+        (uint32_t)&g_Config.gameplay.enable_monkey_bar_edge_deflect,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)LARA_DEFLECT_ANGLE,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)(int32_t)M_CAM_MONKEY_ELEVATION,
+        (uint32_t)(int32_t)LS(LS_MONKEY_RIGHT),
+        (uint32_t)M_MCSide,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)(-STEPUP_HEIGHT),
+    };
+    dc_lara_col_monkey(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_MonkeySideC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colmonkeyside-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colmonkeyside-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_MonkeySide M_MonkeySideC
+#endif
+
+static void M_MonkeyTurnC(ITEM *const item, COLL_INFO *const coll)
 {
     if (!g_Input.action || !M_CanMonkeySwing(item->pos, item->room_num)) {
         M_MonkeySwingFall(item);
@@ -341,6 +688,109 @@ static void M_MonkeyTurn(ITEM *const item, COLL_INFO *const coll)
 
     Lara_Col_MonkeySwingSnap(item);
 }
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_col_monkey). TRX_DC_ASMOFF6 bit 262144 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_MonkeyTurn(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 262144u) != 0) {
+        M_MonkeyTurnC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[30] = {
+        (uint32_t)item,
+        (uint32_t)coll,
+        2,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)LS(LS_MONKEY_ROLL),
+        (uint32_t)&g_Input,
+        (uint32_t)M_MCSwing,
+        (uint32_t)M_MonkeySwingFall,
+        (uint32_t)&item->gravity,
+        (uint32_t)&item->fall_speed,
+        (uint32_t)&item->speed,
+        (uint32_t)M_MCInfo,
+        (uint32_t)&item->rot.y,
+        (uint32_t)NO_BAD_NEG,
+        (uint32_t)&coll->coll_type,
+        (uint32_t)M_MONKEY_CEILING_SHIFT,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)LA(LA_MONKEY_IDLE),
+        (uint32_t)(int32_t)LS(LS_MONKEY_IDLE),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)Lara_Col_MonkeySwingSnap,
+        (uint32_t)&g_Config.gameplay.enable_monkey_bar_edge_deflect,
+        (uint32_t)Lara_Col_Shift,
+        (uint32_t)LARA_DEFLECT_ANGLE,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)(int32_t)M_CAM_MONKEY_ELEVATION,
+        (uint32_t)(int32_t)LS(LS_MONKEY_RIGHT),
+        (uint32_t)M_MCSide,
+        (uint32_t)&lara->move_angle,
+        (uint32_t)(-STEPUP_HEIGHT),
+    };
+    dc_lara_col_monkey(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_MonkeyTurnC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[colmonkeyturn-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[colmonkeyturn-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_MonkeyTurn M_MonkeyTurnC
+#endif
 
 static void M_MonkeyRoll(ITEM *const item, COLL_INFO *const coll)
 {

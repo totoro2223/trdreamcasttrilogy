@@ -47,6 +47,44 @@ extern uint32_t g_DC_AsmOff2;
 // first frame of a tick is not used by the frames after it; 2 = the enemies' ragdolls
 // are on (they are off by default).
 extern uint32_t g_DC_AsmOff3;
+// A fourth (make_disc.sh's TRX_DC_ASMOFF4), the third being full: 1 room
+// hidden, 2 object hidden, 4 sounds, 8 effects, 16 flip effect, 32 skybox,
+// 64 whole ranges, 128 outside status, 256 item loop, 512 weather spawns,
+// 1024 emit indices, 2048 emit chunk, 4096 SetState, 8192 Lara animate,
+// 16384 Lara undo, 32768 occlusion walk, 65536 sky draw, 131072 above
+// water, 262144 clip planes; Lara's states: 524288 walk, 1048576 run,
+// 2097152 stop, 33554432 turn, 67108864 fast turn, 268435456 walk back,
+// 536870912 side step; her collision: 4194304 stop, 8388608 run,
+// 16777216 walk, 134217728 turn, 1073741824 walk back; 2147483648 the hop
+// back (state and collision) and the side step's collision.
+extern uint32_t g_DC_AsmOff4;
+// A fifth (make_disc.sh's TRX_DC_ASMOFF5), the fourth being full: 1 Lara
+// wading, 2 her wading's collision, 4 her sprint, 8 its collision, 16 her
+// slide, 32 the sprint's roll, 64 the roll, 128 the pose; her jumps: 256
+// crouched, 512 forward, 1024 back, 2048 aside, 4096 falling back, 8192 the
+// reach, 16384 up, 32768 the swan dive, 65536 the fast dive, 131072 the fast
+// fall, 262144 the neutral roll, 524288 the zipline; their collision:
+// 1048576 forward, 2097152 aside and back, 4194304 falling back, 8388608
+// the swan dive, 16777216 the fast dive, 33554432 the fast fall, 67108864
+// crouched, 134217728 the neutral roll, 268435456 up; swimming: 536870912
+// under water, 1073741824 on the surface, 2147483648 the rest.
+extern uint32_t g_DC_AsmOff5;
+// A sixth (make_disc.sh's TRX_DC_ASMOFF6), the fifth being full: 1 the
+// swim's collision, 2 the surface's, 4 crawling, 8 the crouch's roll and
+// crawl's jump down and climb, 16 crouched, 32 the crouch's collision, 64
+// the crawl's, 128 Lara busy (push, pickup, switch...), 256 her plain
+// collision, 512 the roll's, 1024 dying (land and water), 2048 the
+// slide's collision, 4096 the sprint roll's, 8192 monkey bars, 16384 the
+// pole, 32768 the rope, 65536 the pole's collision, 131072 holding the
+// rope's, 262144 the monkey bars' collision, 524288 hanging and ladders,
+// 1048576 the reach's collision, 2097152 the still crawl's, 4194304 still
+// on the monkey bars', 8388608 round a corner hanging, 16777216 the
+// scripted kills' camera (yeti, shark, airlock, gong, beasts, Willard),
+// 33554432 swinging on the rope, 67108864 hanging's collision, 134217728
+// aside on a ladder's, 268435456 down a ladder's, 536870912 up a ladder's,
+// 1073741824 still on a ladder's, 2147483648 the breath, the train's kill and
+// waking in the cell (scripts).
+extern uint32_t g_DC_AsmOff6;
 // A test disc's fog start and end in blocks (make_disc.sh TRX_DC_FOG), -1: the fixed ones.
 extern int32_t g_DC_TestFogStart;
 extern int32_t g_DC_TestFogEnd;
@@ -82,6 +120,9 @@ extern int32_t g_DC_TestFire;
 extern int32_t g_DC_TestTour;
 // A test disc leaves the probe timers off the screen (they cost UI time).
 extern int32_t g_DC_TestNoHud;
+// A test disc turns the reflections on (TRX_DC_ENVTEST), for the verify
+// build to compare the assembly that draws them; the game has them off.
+extern int32_t g_DC_TestEnv;
 // A test disc shows the frame rate counter (TRX_DC_SHOWFPS).
 extern int32_t g_DC_TestShowFps;
 // A test disc where L cycles the on-screen readouts and R the graphic modes

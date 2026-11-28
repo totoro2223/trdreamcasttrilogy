@@ -1775,7 +1775,7 @@ M_HOT float M_WaterAdd(
     return add;
 }
 
-static void M_PrepareInstanceLight(
+static void M_PrepareInstanceLightC(
     const MESH_INSTANCE *const inst, const M_BINDING *const bind,
     const float mv[4][4], M_INSTANCE_LIGHT *const out)
 {
@@ -1868,6 +1868,104 @@ static void M_PrepareInstanceLight(
         M_LightDir(mv, v, ls->divider, out->l, 2);
         out->has_direction = true;
     }
+}
+
+// In assembly (inst_sh4.S, dc_prep_light): the flags, the water scheme, the
+// room's lights and the object's light called in the C's order; past TR3 the
+// C above does it all. TRX_DC_ASMOFF3 bit 2147483648 turns it off.
+extern void dc_prep_light(const uint32_t *b);
+_Static_assert(
+    offsetof(M_INSTANCE_LIGHT, adder) == 12
+        && offsetof(M_INSTANCE_LIGHT, has_direction) == 16
+        && offsetof(M_INSTANCE_LIGHT, tr3) == 17
+        && offsetof(M_INSTANCE_LIGHT, tr3_double) == 20
+        && offsetof(M_INSTANCE_LIGHT, tr3_count) == 36
+        && offsetof(M_INSTANCE_LIGHT, num_rgb) == 112
+        && offsetof(M_INSTANCE_LIGHT, has_room_lights) == 1140
+        && offsetof(M_INSTANCE_LIGHT, caustics) == 1968
+        && offsetof(M_INSTANCE_LIGHT, water_scheme) == 1972,
+    "M_INSTANCE_LIGHT");
+
+static void M_PLRoom(
+    const MESH_INSTANCE *const inst, const M_BINDING *const bind,
+    const float mv[4][4], M_INSTANCE_LIGHT *const out)
+{
+    const int32_t mode =
+        inst->room == nullptr ? RLM_SUNSET : inst->room->light_mode;
+    if (mode != m_Frame.lights_mode) {
+        Output_Uniforms_UploadRoomLights(Output_GetUniforms(), inst->room);
+        m_Frame.lights = DC_GL_GetUniformBlock(DC_GL_BINDING_LIGHTS, nullptr);
+        m_Frame.lights_mode = mode;
+    }
+    M_PrepareRoomLights(inst, bind, out);
+}
+
+static void M_PLScheme(
+    const MESH_INSTANCE *const inst, const M_BINDING *const bind,
+    const float mv[4][4], M_INSTANCE_LIGHT *const out)
+{
+    M_WaterScheme(inst, out);
+}
+
+static void M_PLRead(
+    const MESH_INSTANCE *const inst, const M_BINDING *const bind,
+    const float mv[4][4], M_INSTANCE_LIGHT *const out)
+{
+    M_ReadInstanceLight(&inst->light_info, bind, mv, out);
+}
+
+static void M_PrepareInstanceLightAsm(
+    const MESH_INSTANCE *const inst, const M_BINDING *const bind,
+    const float mv[4][4], M_INSTANCE_LIGHT *const out)
+{
+    const uint32_t b[14] = {
+        (uint32_t)out,
+        (uint32_t)g_TRVersion,
+        (uint32_t)inst->water_effect,
+        (bind->needs_room_lights ? 1u : 0u)
+            | (bind->needs_object_light ? 2u : 0u)
+            | (bind->needs_own_light ? 4u : 0u),
+        (bind->flags_or & (VERT_MOVE | VERT_GLOW)) != 0 ? 1u : 0u,
+        (uint32_t)m_WaterDebug,
+        g_Config.rendering.lighting_curve == LIGHTING_CURVE_FLAT ? 1u : 0u,
+        (uint32_t)M_PLRoom,
+        (uint32_t)M_PLScheme,
+        (uint32_t)M_PLRead,
+        (uint32_t)M_PrepareInstanceLightC,
+        (uint32_t)inst,
+        (uint32_t)bind,
+        (uint32_t)mv,
+    };
+    dc_prep_light(b);
+}
+
+static void M_PrepareInstanceLight(
+    const MESH_INSTANCE *const inst, const M_BINDING *const bind,
+    const float mv[4][4], M_INSTANCE_LIGHT *const out)
+{
+    if ((g_DC_AsmOff3 & 2147483648u) != 0) {
+        M_PrepareInstanceLightC(inst, bind, mv, out);
+        return;
+    }
+#if defined(DC_EMIT_VERIFY)
+    static M_INSTANCE_LIGHT ref;
+    memset(&ref, 0, sizeof(ref));
+    memset(out, 0, sizeof(*out));
+    M_PrepareInstanceLightC(inst, bind, mv, &ref);
+    M_PrepareInstanceLightAsm(inst, bind, mv, out);
+    static uint32_t runs;
+    static uint32_t bad;
+    if (memcmp(&ref, out, sizeof(ref)) != 0 && bad++ < 6) {
+        LOG_WARNING("[preplight-verify] MISMATCH");
+    }
+    if (++runs % 20000 == 0) {
+        LOG_WARNING(
+            "[preplight-verify] %u runs, %u bad", (unsigned)runs,
+            (unsigned)bad);
+    }
+#else
+    M_PrepareInstanceLightAsm(inst, bind, mv, out);
+#endif
 }
 
 // Lara's light comes the way her shadow on the floor says: the game's
@@ -2289,6 +2387,8 @@ extern void dc_env_vertex(M_ENVRUN *run);
 #if defined(DC_EMIT_VERIFY)
 static bool M_XNear(const float a, const float b);
 static bool M_ArgbNear(const uint32_t a, const uint32_t b);
+// Every other reflecting object to the generic transform (TRX_DC_ENVTEST).
+static uint32_t m_EnvTurn;
 #endif
 static void M_EnvVertex(
     MESH_BATCHER *const batcher, const int32_t i,
@@ -2334,9 +2434,9 @@ static void M_EnvVertex(
         && M_XNear(ref_uv[1], run.env_uv[1]);
     if (!ok && ++m_EnvBad <= 12) {
         LOG_WARNING(
-            "[env-verify] MISMATCH argb %08x vs %08x uv %f %f",
-            (unsigned)ref_argb, (unsigned)run.eargb[0], (double)run.env_uv[0],
-            (double)run.env_uv[1]);
+            "[env-verify] MISMATCH argb %08x vs %08x uv %.9g %.9g vs %.9g %.9g",
+            (unsigned)ref_argb, (unsigned)run.eargb[0], (double)ref_uv[0],
+            (double)ref_uv[1], (double)run.env_uv[0], (double)run.env_uv[1]);
     }
     if (m_EnvN % 20000 == 0) {
         LOG_WARNING(
@@ -4021,9 +4121,26 @@ void MeshBatcher_ReleaseScratch(MESH_BATCHER *const batcher)
 }
 
 // The instance just transformed goes out with its opaque runs whole.
+// In assembly (inst_sh4.S, dc_whole_ranges). TRX_DC_ASMOFF4 bit 64 turns
+// it off.
+extern void dc_whole_ranges(
+    M_RANGE *ranges, int32_t clean, int32_t count, int32_t z_near_bits,
+    int32_t *range_count);
+extern uint32_t g_DC_AsmOff4;
+_Static_assert(sizeof(M_RANGE) == 16, "M_RANGE");
+
 static void M_WholeRanges(
     MESH_BATCHER *const batcher, const OUTPUT_MESH *const mesh)
 {
+    if ((g_DC_AsmOff4 & 64) == 0) {
+        int32_t z_bits;
+        memcpy(&z_bits, &batcher->z_near, sizeof(z_bits));
+        dc_whole_ranges(
+            batcher->ranges, mesh->opaque_nodiscard_count,
+            mesh->opaque_vertex_indices->count, z_bits,
+            &batcher->range_count);
+        return;
+    }
     const int32_t clean = mesh->opaque_nodiscard_count;
     batcher->ranges[0] = (M_RANGE) {
         .start = 0,
@@ -5492,12 +5609,35 @@ static void M_PrepareFaceLights(
 
 // A room chunk's opaque runs, as M_DrawInstance emits the ranges of a whole
 // instance.
+// In assembly (inst_sh4.S, dc_emit_chunk). TRX_DC_ASMOFF4 bit 2048 turns it
+// off.
+extern void dc_emit_chunk(const uint32_t *b);
+
 static void M_EmitChunk(
     MESH_BATCHER *const batcher, const M_BINDING *const bind,
     const M_CHUNK *const chunk, const bool faded)
 {
     const OUTPUT_MESH_INDEX *const opaque =
         Vector_GetData(bind->mesh->opaque_vertex_indices);
+    if ((g_DC_AsmOff4 & 2048) == 0) {
+        const uint32_t b[13] = {
+            (uint32_t)batcher,
+            (uint32_t)bind,
+            (uint32_t)opaque,
+            (uint32_t)&chunk->start[0],
+            m_Frame.trilinear ? 1u : 0u,
+            faded ? 1u : 0u,
+            (uint32_t)DC_PVR_SetTrilinear,
+            (uint32_t)M_EmitIndices,
+            (uint32_t)&batcher->cel_emit,
+            DC_BLEND_ALPHA,
+            DC_BLEND_OPAQUE,
+            DC_BLEND_PUNCH,
+            DC_BLEND_TRILINEAR,
+        };
+        dc_emit_chunk(b);
+        return;
+    }
     const bool tri = m_Frame.trilinear && !faded && chunk->count[0] > 0;
     DC_PVR_SetTrilinear(tri);
     for (int32_t run = 0; run < 2; run++) {
@@ -7097,6 +7237,95 @@ MATRIX *DC_MeshBatcher_RigBones(
     return &m_RigBones[*first];
 }
 
+// The sides faces are dropped past, and the same as planes through the eye.
+static void M_XfPlanesC(M_XFORM *const cx, const VIEWPORT_RECT *const s)
+{
+    M_XFORM c = *cx;
+    // The sides faces are dropped past, about the screen's middle: the
+    // screen's, or a room's own window onto it.
+    c.left = -m_Frame.half_w;
+    c.right = m_Frame.half_w;
+    c.top = -m_Frame.half_h;
+    c.bottom = m_Frame.half_h;
+    if (s != nullptr) {
+        c.left = MAX(
+            c.left, s->x * m_Frame.wide_x - m_Frame.center_x - M_CLIP_MARGIN);
+        c.right = MIN(
+            c.right,
+            (s->x + s->width) * m_Frame.wide_x - m_Frame.center_x
+                + M_CLIP_MARGIN);
+        c.top = MAX(c.top, s->y - s->height - m_Frame.center_y - M_CLIP_MARGIN);
+        c.bottom = MIN(c.bottom, s->y - m_Frame.center_y + M_CLIP_MARGIN);
+    }
+    {
+        const float px = m_Frame.proj_x;
+        const float py = m_Frame.proj_y;
+        const float planes[4][2] = {
+            { -px, c.left }, { px, -c.right }, { -py, c.top }, { py, -c.bottom },
+        };
+        memcpy(c.planes, planes, sizeof(planes));
+    }
+    *cx = c;
+}
+
+// In assembly (inst_sh4.S, dc_xf_planes). TRX_DC_ASMOFF4 bit 262144 turns
+// it off.
+extern void dc_xf_planes(const uint32_t *c, float *out);
+_Static_assert(
+    offsetof(M_XFORM, left) == 0 && offsetof(M_XFORM, bottom) == 12
+        && offsetof(M_XFORM, planes) == 16,
+    "dc_xf_planes");
+
+static void M_XfPlanes(M_XFORM *const c, const VIEWPORT_RECT *const s)
+{
+    if ((g_DC_AsmOff4 & 262144) != 0) {
+        M_XfPlanesC(c, s);
+        return;
+    }
+    #if defined(DC_EMIT_VERIFY)
+    M_XFORM want = *c;
+    M_XfPlanesC(&want, s);
+    #endif
+    union {
+        float f;
+        uint32_t u;
+    } w = { .f = m_Frame.half_w }, h = { .f = m_Frame.half_h },
+      px = { .f = m_Frame.proj_x }, py = { .f = m_Frame.proj_y },
+      wx = { .f = m_Frame.wide_x }, cxx = { .f = m_Frame.center_x },
+      cy = { .f = m_Frame.center_y };
+    const uint32_t in[12] = {
+        w.u,
+        h.u,
+        px.u,
+        py.u,
+        s != nullptr ? 1u : 0u,
+        s != nullptr ? (uint32_t)s->x : 0u,
+        s != nullptr ? (uint32_t)s->y : 0u,
+        s != nullptr ? (uint32_t)s->width : 0u,
+        s != nullptr ? (uint32_t)s->height : 0u,
+        wx.u,
+        cxx.u,
+        cy.u,
+    };
+    dc_xf_planes(in, &c->left);
+    #if defined(DC_EMIT_VERIFY)
+    static uint32_t runs;
+    static uint32_t bad;
+    if (memcmp(&want, c, offsetof(M_XFORM, planes) + sizeof(c->planes)) != 0
+        && bad++ < 6) {
+        LOG_WARNING(
+            "[xfplanes-verify] MISMATCH %g %g %g %g / %g %g %g %g", want.left,
+            want.right, want.top, want.bottom, c->left, c->right, c->top,
+            c->bottom);
+    }
+    if (++runs % 20000 == 0) {
+        LOG_WARNING(
+            "[xfplanes-verify] %u runs, %u bad", (unsigned)runs,
+            (unsigned)bad);
+    }
+    #endif
+}
+
 static bool M_TransformInstance(
     MESH_BATCHER *const batcher, const MESH_INSTANCE *const inst,
     M_BINDING *const bind)
@@ -7126,31 +7355,8 @@ static bool M_TransformInstance(
         .fog_start_sq = m_Frame.fog_start * m_Frame.fog_start,
         .fog_scale = m_Frame.fog_scale,
     };
-    // The sides faces are dropped past, about the screen's middle: the
-    // screen's, or a room's own window onto it.
-    c.left = -m_Frame.half_w;
-    c.right = m_Frame.half_w;
-    c.top = -m_Frame.half_h;
-    c.bottom = m_Frame.half_h;
-    if (bind->needs_room_lights && inst->scissor.width > 0 && !m_Lerping) {
-        const VIEWPORT_RECT *const s = &inst->scissor;
-        c.left = MAX(
-            c.left, s->x * m_Frame.wide_x - m_Frame.center_x - M_CLIP_MARGIN);
-        c.right = MIN(
-            c.right,
-            (s->x + s->width) * m_Frame.wide_x - m_Frame.center_x
-                + M_CLIP_MARGIN);
-        c.top = MAX(c.top, s->y - s->height - m_Frame.center_y - M_CLIP_MARGIN);
-        c.bottom = MIN(c.bottom, s->y - m_Frame.center_y + M_CLIP_MARGIN);
-    }
-    {
-        const float px = m_Frame.proj_x;
-        const float py = m_Frame.proj_y;
-        const float planes[4][2] = {
-            { -px, c.left }, { px, -c.right }, { -py, c.top }, { py, -c.bottom },
-        };
-        memcpy(c.planes, planes, sizeof(planes));
-    }
+    M_XfPlanes(&c, bind->needs_room_lights && inst->scissor.width > 0
+                       && !m_Lerping ? &inst->scissor : nullptr);
     if (inst->rig_bones > 0) {
         return M_TransformRig(batcher, inst, bind, &c, mv);
     }
@@ -7456,7 +7662,13 @@ static bool M_TransformInstance(
         }
         g_DC_ProbeUs[DC_PROBE_XF_LIT] += transformed; // TEMP
     } else if (
-        bind->plain_object && m_Frame.lighting && !m_Frame.ortho) {
+        bind->plain_object && m_Frame.lighting && !m_Frame.ortho
+#if defined(DC_EMIT_VERIFY)
+        // A reflection test disc sends the reflecting objects through the
+        // generic transform too, for its [envfast-verify].
+        && !(g_DC_TestEnv && batcher->env && (++m_EnvTurn & 1) != 0)
+#endif
+    ) {
         g_DC_ProbeUs[DC_PROBE_XF_PLAIN] += bind->vertex_count; // TEMP
         m_ObjPath = 0;
         m_ObjSetupUs += M_PT_NOW() ? M_PT_NOW() - m_ObjSetupStart : 0;
@@ -8426,7 +8638,7 @@ static int32_t M_EmitRunFast(
 // Emits a run of faces. *page is the page the list was last set to with
 // this blend (INT32_MIN for none), kept across the runs of an instance so
 // that consecutive runs on one page share a header.
-static void M_EmitIndices(
+static void M_EmitIndicesC(
     MESH_BATCHER *const batcher, const M_BINDING *const bind,
     const OUTPUT_MESH_INDEX *const indices, const int32_t count,
     const DC_BLEND blend, int32_t *const page)
@@ -8483,6 +8695,77 @@ static void M_EmitIndices(
     }
     m_Verify.active = false;
 #endif
+}
+
+// In assembly (inst_sh4.S, dc_emit_indices): the loop over the faces; the
+// fast run, the quads, the triangles and the scatter stay as they are.
+// TRX_DC_ASMOFF4 bit 1024 turns it off.
+extern void dc_emit_indices(const uint32_t *b);
+_Static_assert(sizeof(OUTPUT_MESH_INDEX) == 2, "dc_emit_indices");
+
+    #if defined(DC_EMIT_VERIFY)
+static void M_EIVerify(
+    MESH_BATCHER *const batcher, const OUTPUT_MESH_INDEX *const at,
+    const int32_t last)
+{
+    if (m_Verify.active && at >= m_Verify.end) {
+        M_VerifyEnd(batcher, at);
+    }
+    if (last) {
+        m_Verify.active = false;
+    }
+}
+    #endif
+
+static int32_t M_EIMipmaps(const int32_t page)
+{
+    return DC_PVR_HasMipmaps(page) ? 1 : 0;
+}
+
+static int32_t M_EIQuad(
+    MESH_BATCHER *const batcher, const M_BINDING *const bind,
+    const OUTPUT_MESH_INDEX *const t0, const OUTPUT_MESH_INDEX *const t1)
+{
+    return M_TryEmitQuad(batcher, bind, t0, t1) ? 1 : 0;
+}
+
+static void M_EmitIndices(
+    MESH_BATCHER *const batcher, const M_BINDING *const bind,
+    const OUTPUT_MESH_INDEX *const indices, const int32_t count,
+    const DC_BLEND blend, int32_t *const page)
+{
+    if ((g_DC_AsmOff4 & 1024) != 0) {
+        M_EmitIndicesC(batcher, bind, indices, count, blend, page);
+        return;
+    }
+    const bool env = m_Frame.emit == M_EMIT_ENV;
+    const bool fast = !env && !m_Frame.ortho && m_Frame.emit == M_EMIT_PLAIN;
+    const uint32_t b[18] = {
+        (uint32_t)batcher,
+        (uint32_t)bind,
+        (uint32_t)indices,
+        (uint32_t)count,
+        (uint32_t)blend,
+        (uint32_t)page,
+        (env ? 1u : 0u) | (fast ? 2u : 0u)
+            | (blend == DC_BLEND_TRILINEAR ? 8u : 0u),
+        (uint32_t)bind->page,
+        (uint32_t)M_EIMipmaps,
+        (uint32_t)DC_PVR_SetState,
+        (uint32_t)M_EmitRunFast,
+        (uint32_t)&g_DC_ProbeUs[DC_PROBE_A_CFACES],
+        (uint32_t)&batcher->nat_map,
+        (uint32_t)M_NatScatter,
+        (uint32_t)M_EIQuad,
+        (uint32_t)M_EmitTriangle,
+    #if defined(DC_EMIT_VERIFY)
+        (uint32_t)M_EIVerify,
+    #else
+        0,
+    #endif
+        (uint32_t)&batcher->emit_page,
+    };
+    dc_emit_indices(b);
 }
 
 M_HOT float M_Dot3(const float a[3], const float b[3])
@@ -12569,8 +12852,13 @@ static void M_FindReflections(M_BINDING *const bind)
 {
     // The reflections (Lara's pistols) are off: they cost a second pass and
     // sent those meshes through the slow generic transform, for a look nobody
-    // saw. With env_count 0 no instance reflects.
+    // saw. With env_count 0 no instance reflects. A verify build turns them
+    // on for a test disc (TRX_DC_ENVTEST), to check their assembly.
+#if defined(DC_EMIT_VERIFY)
+    const bool k_reflections = g_DC_TestEnv != 0;
+#else
     static const bool k_reflections = false;
+#endif
     if (!k_reflections) {
         return;
     }

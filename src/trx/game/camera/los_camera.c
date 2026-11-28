@@ -6,6 +6,7 @@
 #include <trx/game/lara.h>
 #include <trx/game/rooms.h>
 
+#include <stddef.h>
 #include <string.h>
 
 #if defined(__DREAMCAST__)
@@ -377,7 +378,7 @@ static bool M_Collide(
     #define M_Collide M_CollideC
 #endif
 
-static bool M_UpdateLaraState(void)
+static bool M_UpdateLaraStateC(void)
 {
     const LARA_INFO *const lara = Lara_GetLaraInfo();
     const ITEM *const lara_item = Lara_GetItem();
@@ -424,6 +425,72 @@ static bool M_UpdateLaraState(void)
 
     return true;
 }
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_cam3_state); TRX_DC_ASMOFF3 bit 268435456
+// turns it off.
+extern int32_t dc_cam3_state(const uint32_t *b);
+_Static_assert(
+    offsetof(M_STATE, lara.pos) == 4 && offsetof(M_STATE, lara.rot) == 16
+        && offsetof(M_STATE, lara.head_rot) == 22
+        && offsetof(M_STATE, lara.torso_rot) == 28
+        && offsetof(M_STATE, cam_type) == 36
+        && offsetof(M_STATE, target_angle) == 40
+        && offsetof(M_STATE, target_elevation) == 42
+        && sizeof(CAMERA_TYPE) == 4,
+    "M_STATE");
+_Static_assert(
+    offsetof(ITEM, goal_anim_state) == offsetof(ITEM, current_anim_state) + 2,
+    "ITEM anim states");
+
+static bool M_UpdateLaraState(void)
+{
+    if ((g_DC_AsmOff3 & 268435456) != 0) {
+        return M_UpdateLaraStateC();
+    }
+    const LARA_INFO *const lara = Lara_GetLaraInfo();
+    const ITEM *const lara_item = Lara_GetItem();
+    const bool tr3 = g_Config.visuals.camera_mode == CAMERA_MODE_TR3;
+    const bool look = g_Camera.type == CAM_LOOK;
+    const uint32_t b[10] = {
+        (uint32_t)&m_LastState,
+        (uint32_t)&lara_item->current_anim_state,
+        (uint32_t)&lara_item->pos,
+        (uint32_t)&lara_item->rot,
+        (uint32_t)&lara->head_rot,
+        (uint32_t)&lara->torso_rot,
+        (uint32_t)g_Camera.type,
+        (uint32_t)(int32_t)(tr3 ? g_Camera.additional_angle
+                                : g_Camera.target_angle),
+        (uint32_t)(int32_t)(tr3 ? g_Camera.additional_elevation
+                                : g_Camera.target_elevation),
+        (uint32_t)(look && Lara_HasAnimation(m_ForceLookAnims)),
+    };
+    #if defined(DC_EMIT_VERIFY)
+    const M_STATE state_in = m_LastState;
+    const bool want = M_UpdateLaraStateC();
+    const M_STATE state_want = m_LastState;
+    m_LastState = state_in;
+    const bool got = dc_cam3_state(b) != 0;
+    static uint32_t runs;
+    static uint32_t bad;
+    if ((got != want || memcmp(&state_want, &m_LastState, sizeof(M_STATE)) != 0)
+        && bad++ < 6) {
+        LOG_WARNING("[cam3state-verify] MISMATCH %d/%d", got, want);
+    }
+    if (++runs % 1000 == 0) {
+        LOG_WARNING(
+            "[cam3state-verify] %u runs, %u bad", (unsigned)runs,
+            (unsigned)bad);
+    }
+    return got;
+    #else
+    return dc_cam3_state(b) != 0;
+    #endif
+}
+#else
+    #define M_UpdateLaraState M_UpdateLaraStateC
+#endif
 
 static void M_MoveC(GAME_VECTOR *const ideal, const int32_t speed)
 {
@@ -1287,7 +1354,7 @@ static void M_Look(const ITEM *const item)
     lara->torso_rot = torso_rot;
 }
 
-static void M_ClampResult(void)
+static void M_ClampResultC(void)
 {
     XYZ_32 pos = g_Camera.interp.result.pos;
     int16_t room_num = g_Camera.interp.room_num;
@@ -1305,6 +1372,49 @@ static void M_ClampResult(void)
     g_Camera.interp.result.pos = pos;
     g_Camera.interp.room_num = room_num;
 }
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_cam3_clamp_result); TRX_DC_ASMOFF3 bit
+// 268435456 turns it off.
+extern void dc_cam3_clamp_result(const uint32_t *b);
+_Static_assert(
+    offsetof(CAMERA_INFO, interp.result.pos) % 4 == 0
+        && offsetof(CAMERA_INFO, pos) % 4 == 0,
+    "camera positions");
+
+static void M_ClampResult(void)
+{
+    if ((g_DC_AsmOff3 & 268435456) != 0) {
+        M_ClampResultC();
+        return;
+    }
+    const uint32_t b[5] = {
+        (uint32_t)&g_Camera.interp.result.pos,
+        (uint32_t)&g_Camera.interp.room_num,
+        (uint32_t)&g_Camera.pos,
+        (uint32_t)M_C3HC,
+        (uint32_t)M_CamSec,
+    };
+    #if defined(DC_EMIT_VERIFY)
+    const XYZ_32 pos_in = g_Camera.interp.result.pos;
+    const int16_t room_in = g_Camera.interp.room_num;
+    M_ClampResultC();
+    const XYZ_32 pos_want = g_Camera.interp.result.pos;
+    const int16_t room_want = g_Camera.interp.room_num;
+    g_Camera.interp.result.pos = pos_in;
+    g_Camera.interp.room_num = room_in;
+    dc_cam3_clamp_result(b);
+    M_C3Report(
+        "cam3clampres",
+        memcmp(&pos_want, &g_Camera.interp.result.pos, sizeof(XYZ_32)) == 0
+            && room_want == g_Camera.interp.room_num);
+    #else
+    dc_cam3_clamp_result(b);
+    #endif
+}
+#else
+    #define M_ClampResult M_ClampResultC
+#endif
 
 static void M_Reset(void)
 {
@@ -1332,41 +1442,7 @@ static void M_Update(
 
     if (g_Camera.item != nullptr && !fixed_camera) {
         bounds = Item_GetBoundsAccurate(g_Camera.item);
-
-        const int32_t dx = g_Camera.item->pos.x - item->pos.x;
-        const int32_t dz = g_Camera.item->pos.z - item->pos.z;
-        const int32_t shift = Math_Sqrt(SQUARE(dx) + SQUARE(dz));
-        int16_t angle = Math_Atan(dz, dx) - item->rot.y;
-
-        int16_t tilt = Math_Atan(
-            shift,
-            target_y - (bounds->min.y + bounds->max.y) / 2
-                - g_Camera.item->pos.y);
-        angle >>= 1;
-        tilt >>= 1;
-
-        if (angle > CAMERA_MIN_HEAD_ROTATION && angle < CAMERA_MAX_HEAD_ROTATION
-            && tilt > CAMERA_MIN_HEAD_TILT && tilt < CAMERA_MAX_HEAD_TILT) {
-            LARA_INFO *const lara_info = Lara_GetLaraInfo();
-            int16_t change = angle - lara_info->head_rot.y;
-            if (change > CAMERA_HEAD_TURN) {
-                lara_info->head_rot.y += CAMERA_HEAD_TURN;
-            } else if (change < -CAMERA_HEAD_TURN) {
-                lara_info->head_rot.y -= CAMERA_HEAD_TURN;
-            } else {
-                lara_info->head_rot.y = angle;
-            }
-
-            change = tilt - lara_info->head_rot.x;
-            if (change > CAMERA_HEAD_TURN) {
-                lara_info->head_rot.x += CAMERA_HEAD_TURN;
-            } else if (change < -CAMERA_HEAD_TURN) {
-                lara_info->head_rot.x -= CAMERA_HEAD_TURN;
-            } else {
-                lara_info->head_rot.x = tilt;
-            }
-            lara_info->torso_rot.x = lara_info->head_rot.x;
-            lara_info->torso_rot.y = lara_info->head_rot.y;
+        if (Camera_TurnHead(item, bounds, target_y)) {
             g_Camera.type = CAM_LOOK;
             g_Camera.item->looked_at = true;
         }

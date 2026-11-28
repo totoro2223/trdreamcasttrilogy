@@ -25,6 +25,11 @@
 #include <trx/game/waypoint.h>
 #include <trx/version.h>
 
+#if defined(__DREAMCAST__)
+    #include <stddef.h>
+    #include <string.h>
+#endif
+
 // clang-format off
 #define M_MAX_COLL_ROOMS    20
 #define M_ITEM_COLL_DIST    CREATURE_TARGET_DIST // = 4096
@@ -633,11 +638,20 @@ static void M_UndoRot(int16_t *const rot, const int16_t rate)
     }
 }
 
-static void M_HandleAboveWater(COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+static void M_AWUndoC(
+    int16_t *const rot_x, int16_t *const rot_z, int16_t *const turn_rate,
+    int16_t *const rot_y)
 {
-    ITEM *const item = Lara_GetItem();
-    LARA_INFO *const lara_info = Lara_GetLaraInfo();
+    M_UndoRot(rot_x, LARA_LEAN_UNDO);
+    M_UndoRot(rot_z, LARA_LEAN_UNDO);
+    M_UndoRot(turn_rate, LARA_TURN_UNDO);
+    *rot_y += *turn_rate;
+}
+#endif
 
+static void M_AboveWaterCollC(COLL_INFO *const coll, const ITEM *const item)
+{
     coll->old_pos = item->pos;
     coll->old_anim_state = item->current_anim_state;
     coll->old_anim_num = item->anim_num;
@@ -649,6 +663,82 @@ static void M_HandleAboveWater(COLL_INFO *const coll)
     coll->slopes_are_pits = 0;
     coll->enable_hit = 1;
     coll->enable_baddie_push = 1;
+}
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_aw_coll and dc_aw_tail): her collision set
+// up, and all after the vehicles. TRX_DC_ASMOFF4 bit 131072 turns it off.
+extern uint32_t g_DC_AsmOff4;
+extern void dc_aw_coll(const uint32_t *c);
+extern void dc_aw_tail(const uint32_t *c);
+extern void dc_lara_undo(
+    int16_t *rot_x, int16_t *rot_z, int16_t *turn_rate, int16_t *rot_y);
+_Static_assert(
+    offsetof(COLL_INFO, old_pos) == 100 && offsetof(COLL_INFO, radius) == 72
+        && offsetof(COLL_INFO, old_anim_state) == 112
+        && offsetof(COLL_INFO, old_anim_num) == 114
+        && offsetof(COLL_INFO, old_frame_num) == 116
+        && sizeof(LARA_WATER_STATE) == 4,
+    "dc_aw_coll");
+// The flags' halfword, after hit_static.
+    #define M_AW_FLAGS ((offsetof(COLL_INFO, hit_static) + 2) & ~(size_t)1)
+
+static void M_AboveWaterColl(COLL_INFO *const coll, const ITEM *const item)
+{
+    if ((g_DC_AsmOff4 & 131072) != 0) {
+        M_AboveWaterCollC(coll, item);
+        return;
+    }
+    #if defined(DC_EMIT_VERIFY)
+    COLL_INFO want = *coll;
+    M_AboveWaterCollC(&want, item);
+    #endif
+    const uint32_t c[7] = {
+        (uint32_t)coll,
+        (uint32_t)&item->pos,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)&item->anim_num,
+        (uint32_t)&item->frame_num,
+        (uint32_t)M_AW_FLAGS,
+        (uint32_t)LARA_RADIUS,
+    };
+    dc_aw_coll(c);
+    #if defined(DC_EMIT_VERIFY)
+    static uint32_t runs;
+    static uint32_t bad;
+    if (memcmp(&want, coll, sizeof(want)) != 0 && bad++ < 6) {
+        LOG_WARNING("[awcoll-verify] MISMATCH");
+    }
+    if (++runs % 2000 == 0) {
+        LOG_WARNING(
+            "[awcoll-verify] %u runs, %u bad", (unsigned)runs, (unsigned)bad);
+    }
+    #endif
+}
+
+static void M_AWWhere(const int32_t n)
+{
+    static const char *const names[] = {
+        "la animate", "la sector", "la objcoll", "la col",
+        "la room",    "la gun",    "la trigger", "la done",
+    };
+    DC_WHERE(names[n], 0);
+    (void)names;
+}
+
+static void M_AWUndoC(
+    int16_t *const rot_x, int16_t *const rot_z, int16_t *const turn_rate,
+    int16_t *const rot_y);
+#else
+    #define M_AboveWaterColl M_AboveWaterCollC
+#endif
+
+static void M_HandleAboveWater(COLL_INFO *const coll)
+{
+    ITEM *const item = Lara_GetItem();
+    LARA_INFO *const lara_info = Lara_GetLaraInfo();
+
+    M_AboveWaterColl(coll, item);
 
     // The boat and the RIB do not set gun_status to LGS_HANDS_BUSY because Lara
     // is able to light flares while riding them.
@@ -730,15 +820,56 @@ static void M_HandleAboveWater(COLL_INFO *const coll)
         }
     }
 
-    lara_info->is_crouched = false;
     DC_WHERE("la state", 0);
+#if defined(__DREAMCAST__)
+    if ((g_DC_AsmOff4 & 131072) == 0) {
+        const uint32_t c[22] = {
+            (uint32_t)item,
+            (uint32_t)coll,
+            (uint32_t)&lara_info->is_crouched,
+            (uint32_t)Lara_State_Update,
+            (uint32_t)M_AWWhere,
+            (uint32_t)&item->rot.x,
+            (uint32_t)&item->rot.z,
+            (uint32_t)&lara_info->turn_rate,
+            (uint32_t)&item->rot.y,
+            (g_DC_AsmOff4 & 16384) == 0 ? (uint32_t)dc_lara_undo
+                                        : (uint32_t)M_AWUndoC,
+            (uint32_t)Lara_Animate,
+            (uint32_t)M_GetCurrentSector,
+            (uint32_t)&lara_info->extra_anim,
+            (uint32_t)&lara_info->water_status,
+            (uint32_t)M_ObjectCollision,
+            (uint32_t)Lara_Vehicle_IsMounted,
+            (uint32_t)Lara_Col_Update,
+            (uint32_t)Lara_UpdateRoomToHeight,
+            (uint32_t)Gun_Control,
+            (uint32_t)Room_TestSectorTrigger,
+            (uint32_t)LWS_CHEAT,
+            (uint32_t)(int32_t)(-LARA_HEIGHT / 2),
+        };
+        dc_aw_tail(c);
+        return;
+    }
+#endif
+    lara_info->is_crouched = false;
     Lara_State_Update(item, coll);
     DC_WHERE("la animate", 0);
 
-    M_UndoRot(&item->rot.x, LARA_LEAN_UNDO);
-    M_UndoRot(&item->rot.z, LARA_LEAN_UNDO);
-    M_UndoRot(&lara_info->turn_rate, LARA_TURN_UNDO);
-    item->rot.y += lara_info->turn_rate;
+#if defined(__DREAMCAST__)
+    // In assembly (creature_sh4.S, dc_lara_undo). TRX_DC_ASMOFF4 bit 16384
+    // turns it off.
+    if ((g_DC_AsmOff4 & 16384) == 0) {
+        dc_lara_undo(
+            &item->rot.x, &item->rot.z, &lara_info->turn_rate, &item->rot.y);
+    } else
+#endif
+    {
+        M_UndoRot(&item->rot.x, LARA_LEAN_UNDO);
+        M_UndoRot(&item->rot.z, LARA_LEAN_UNDO);
+        M_UndoRot(&lara_info->turn_rate, LARA_TURN_UNDO);
+        item->rot.y += lara_info->turn_rate;
+    }
 
     Lara_Animate(item);
     DC_WHERE("la sector", 0);

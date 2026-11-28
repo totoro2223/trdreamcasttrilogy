@@ -1513,3 +1513,1024 @@ _dc_ui_corners:
     .long   0xff00ff00
 .Luic_r:
     .long   0x00ff0000
+
+! void dc_prep_light(const uint32_t *b);   render/batcher.c
+! M_PrepareInstanceLight: the instance light cleared and its flags set (TR3,
+! caustics, water scheme, the lighting curve's doubling), the room's lights,
+! then the object's or its own light; past TR3 the C finishes.
+! b: 0 out  4 g_TRVersion  8 inst->water_effect  12 needs: 1 room lights,
+! 2 the object's light, 4 its own  16 the mesh has moving or glowing
+! vertices  20 m_WaterDebug  24 the flat lighting curve
+! 28 room lights (inst, bind, mv, out)  32 water scheme (inst, bind, mv, out)
+! 36 M_ReadInstanceLight (inst, bind, mv, out)  40 past TR3 (same)
+! 44 inst  48 bind  52 mv
+! M_INSTANCE_LIGHT: 12 adder  16 has_direction  17 tr3  20 tr3_double
+! 36 tr3_count  112 num_rgb  1140 has_room_lights  1968 caustics
+! 1972 water_scheme
+    .macro PL_CALL off
+    mov.l   @(44,r8),r4
+    mov.l   @(48,r8),r5
+    mov.l   @(52,r8),r6
+    mov.l   @r8,r7
+    mov.l   @(\off,r8),r0
+    jsr     @r0
+    nop
+    .endm
+    .text
+    .align 2
+    .global _dc_prep_light
+_dc_prep_light:
+    mov.l   r8,@-r15
+    mov.l   r9,@-r15
+    sts.l   pr,@-r15
+    mov     r4,r8
+    mov.l   @r8,r9                  ! out
+    mov     #0,r0
+    mov.l   r0,@(12,r9)             ! adder 0.0
+    mov     r9,r1
+    add     #16,r1
+    mov.b   r0,@r1                  ! has_direction
+    mov     #112,r1
+    add     r9,r1
+    mov.l   r0,@r1                  ! num_rgb
+    mov.w   .Lpl_room,r1
+    add     r9,r1
+    mov.b   r0,@r1                  ! has_room_lights
+    mov.l   @(4,r8),r2              ! the game
+    mov     r2,r0
+    cmp/eq  #3,r0
+    movt    r0
+    mov     r9,r1
+    add     #17,r1
+    mov.b   r0,@r1                  ! tr3
+    mov     #0,r3                   ! caustics: water 1, TR1-2, no debug 1
+    mov.l   @(8,r8),r0
+    cmp/eq  #1,r0
+    bf      1f
+    mov     #2,r1
+    cmp/gt  r1,r2
+    bt      1f
+    mov.l   @(20,r8),r0
+    cmp/eq  #1,r0
+    bt      1f
+    mov     #1,r3
+1:  mov.w   .Lpl_caus,r1
+    add     r9,r1
+    mov.b   r3,@r1
+    mov     #-1,r0
+    mov.l   r0,@(4,r1)              ! water_scheme (1972)
+    mov     r2,r0                   ! TR3, water 2 on, moving or glowing
+    cmp/eq  #3,r0
+    bf      2f
+    mov.l   @(8,r8),r0
+    mov     #2,r1
+    cmp/ge  r1,r0
+    bf      2f
+    mov.l   @(16,r8),r0
+    tst     r0,r0
+    bt      2f
+    PL_CALL 32
+2:  mov     #0,r0
+    mov.l   r0,@(36,r9)             ! tr3_count
+    mov.l   @(24,r8),r0
+    tst     r0,r0
+    mov.l   .Lpl_two,r1
+    bt      3f
+    mov.l   .Lpl_one,r1
+3:  mov.l   r1,@(20,r9)             ! tr3_double
+    mov.l   @(12,r8),r0
+    tst     #1,r0
+    bt      4f
+    PL_CALL 28
+4:  mov.l   @(12,r8),r0
+    tst     #6,r0
+    bt      pl_out
+    mov.l   @(4,r8),r0
+    mov     #3,r1
+    cmp/gt  r1,r0
+    bt      5f
+    PL_CALL 36
+    bra     pl_out
+    nop
+5:  PL_CALL 40
+pl_out:
+    lds.l   @r15+,pr
+    mov.l   @r15+,r9
+    rts
+    mov.l   @r15+,r8
+    .align 2
+.Lpl_one:
+    .long   0x3F800000
+.Lpl_two:
+    .long   0x40000000
+.Lpl_room:
+    .short  1140
+.Lpl_caus:
+    .short  1968
+    .align 2
+
+! int32_t dc_room_hidden(const uint32_t *b);   rooms/draw.c M_RoomHidden
+! Whether a room lies wholly behind the occlusion buffer: each portal facing
+! away from the camera taken to view space (the room's matrix in floats once,
+! each sum in the compiler's order: y times the second term, x and z fused
+! in, then the translation), wholly behind the camera skipped, partly behind
+! shows the room, the rest tested in the buffer. 2 when an entry of the
+! matrix does not fit 32 bits, for the C to do.
+! b: 0 room->portals  4 the matrix  8 the room  12 left  16 top  20 right
+! 24 bottom  28 faces (room, portal)  32 DC_Occl_PortalHidden
+! r8 b  r9 the portal  r10 portals left  r11 the matrix in floats yet
+! r12 portals tested.  Frame: 0 f[3][4]  48 v[4][3]
+    .text
+    .align 2
+    .global _dc_room_hidden
+_dc_room_hidden:
+    mov.l   r8,@-r15
+    mov.l   r9,@-r15
+    mov.l   r10,@-r15
+    mov.l   r11,@-r15
+    mov.l   r12,@-r15
+    sts.l   pr,@-r15
+    add     #-96,r15
+    mov     r4,r8
+    mov.l   @r8,r9
+    mov     #0,r12
+    tst     r9,r9
+    bt      rh_done
+    mov.w   @r9,r10
+    extu.w  r10,r10
+    add     #2,r9                   ! the first portal (PORTAL aligns to 2)
+    mov     #0,r11
+    tst     r10,r10
+    bt      rh_done
+rh_loop:
+    mov.l   @(8,r8),r4
+    mov     r9,r5
+    mov.l   @(28,r8),r0
+    jsr     @r0
+    nop
+    extu.b  r0,r0
+    tst     r0,r0
+    bf      rh_next
+    tst     r11,r11
+    bf      rh_have
+    mov.l   @(4,r8),r1              ! the matrix to floats, 32-bit entries
+    mov     r15,r2
+    mov     #12,r3
+1:  mov.l   @r1,r4                  ! low
+    mov.l   @(4,r1),r5              ! high
+    mov     r4,r6
+    shll    r6
+    subc    r6,r6
+    cmp/eq  r5,r6
+    bf      rh_c
+    lds     r4,fpul
+    float   fpul,fr0
+    fmov.s  fr0,@r2
+    add     #8,r1
+    dt      r3
+    bf/s    1b
+    add     #4,r2
+    mov     #1,r11
+rh_have:
+    mov     r9,r2                   ! the four corners to view space
+    add     #8,r2
+    mov     r15,r7
+    add     #48,r7
+    fldi0   fr6
+    mov     #0,r3                   ! behind
+    mov     #4,r6
+2:  mov.w   @r2,r1
+    lds     r1,fpul
+    float   fpul,fr5                ! x
+    mov.w   @(2,r2),r0
+    lds     r0,fpul
+    float   fpul,fr4                ! y
+    mov.w   @(4,r2),r0
+    lds     r0,fpul
+    float   fpul,fr3                ! z
+    mov     r15,r1                  ! the row
+    mov     #3,r5
+3:  mov     r1,r4
+    add     #4,r4
+    fmov.s  @r4,fr1                 ! f[r][1] * y
+    fmul    fr4,fr1
+    fmov.s  @r1,fr2
+    fmov    fr5,fr0
+    fmac    fr0,fr2,fr1             ! + x * f[r][0]
+    add     #4,r4
+    fmov.s  @r4,fr2
+    fmov    fr3,fr0
+    fmac    fr0,fr2,fr1             ! + z * f[r][2]
+    add     #4,r4
+    fmov.s  @r4,fr2
+    fadd    fr2,fr1                 ! + f[r][3]
+    fmov.s  fr1,@r7
+    add     #4,r7
+    dt      r5
+    bf/s    3b
+    add     #16,r1
+    fcmp/eq fr1,fr6                 ! z <= 0: behind
+    bt      4f
+    fcmp/gt fr1,fr6
+4:  mov     #0,r1
+    addc    r1,r3
+    dt      r6
+    bf/s    2b
+    add     #6,r2
+    mov     r3,r0
+    cmp/eq  #4,r0
+    bt      rh_next                 ! wholly behind
+    tst     r3,r3
+    bf      rh_shows
+    mov.l   @(24,r8),r0
+    mov.l   r0,@-r15
+    mov     r15,r4
+    add     #52,r4                  ! v (48, past the argument)
+    mov.l   @(12,r8),r5
+    mov.l   @(16,r8),r6
+    mov.l   @(20,r8),r7
+    mov.l   @(32,r8),r0
+    jsr     @r0
+    nop
+    add     #4,r15
+    extu.b  r0,r0
+    tst     r0,r0
+    bt      rh_shows
+    add     #1,r12
+rh_next:
+    dt      r10
+    bf/s    rh_loop
+    add     #56,r9
+rh_done:
+    mov     #0,r0
+    cmp/pl  r12
+    bra     rh_out
+    movt    r0
+rh_shows:
+    bra     rh_out
+    mov     #0,r0
+rh_c:
+    mov     #2,r0
+rh_out:
+    add     #96,r15
+    lds.l   @r15+,pr
+    mov.l   @r15+,r12
+    mov.l   @r15+,r11
+    mov.l   @r15+,r10
+    mov.l   @r15+,r9
+    rts
+    mov.l   @r15+,r8
+
+! int32_t dc_object_hidden(const uint32_t *b);   rooms/draw.c M_ObjectHidden
+! Whether the walls hide an object's column from the eye: near ones never
+! (within two blocks across, or 2048 units all told, the floats in the
+! compiler's order); a static's answer from the sector's cache, else its
+! seven points tried from every eye and the answer kept; a moving one's five
+! points (the sides across the view) from the camera. Back: bit 0 hidden,
+! bit 1 tried (past the distance).
+! b: 0 room  4 at (x, y, z)  8 radius  12 y_top  16 y_bottom  20 still
+! 24 the view (x, y, z)  28 cached (still): 0, 1 or 2 for none
+! 32 keep (hidden)  36 hidden from every eye (room, point)
+! 40 hidden from the camera (room, point)
+! r8 b  r9 x  r10 z  r11 mid  r12 hidden  r13 the point  r14 points left
+! Frame: 0 the test  4 the points (12 bytes each)
+    .macro OH_PTS a, b
+    mov     r15,r1
+    add     #4,r1
+    mov.l   r9,@r1
+    mov.l   r11,@(4,r1)
+    mov.l   r10,@(8,r1)
+    mov.l   r9,@(12,r1)
+    mov.l   @(12,r8),r0
+    mov.l   r0,@(16,r1)
+    mov.l   r10,@(20,r1)
+    mov.l   r9,@(24,r1)
+    mov.l   @(16,r8),r0
+    mov.l   r0,@(28,r1)
+    mov.l   r10,@(32,r1)
+    mov     r9,r0
+    add     \a,r0
+    mov.l   r0,@(36,r1)
+    mov.l   r11,@(40,r1)
+    mov     r10,r0
+    add     \b,r0
+    mov.l   r0,@(44,r1)
+    mov     r9,r0
+    sub     \a,r0
+    mov.l   r0,@(48,r1)
+    mov.l   r11,@(52,r1)
+    mov     r10,r0
+    sub     \b,r0
+    mov.l   r0,@(56,r1)
+    .endm
+    .text
+    .align 2
+    .global _dc_object_hidden
+_dc_object_hidden:
+    mov.l   r8,@-r15
+    mov.l   r9,@-r15
+    mov.l   r10,@-r15
+    mov.l   r11,@-r15
+    mov.l   r12,@-r15
+    mov.l   r13,@-r15
+    mov.l   r14,@-r15
+    sts.l   pr,@-r15
+    add     #-92,r15
+    mov     r4,r8
+    mov.l   @(4,r8),r1
+    mov.l   @(24,r8),r2
+    mov.l   @r1,r9
+    mov.l   @(8,r1),r10
+    mov.l   @r2,r3
+    mov     r9,r0
+    sub     r3,r0
+    lds     r0,fpul
+    float   fpul,fr3                ! dx
+    fmov    fr3,fr5
+    fmul    fr3,fr5
+    fmov    fr5,fr1
+    mov.l   @(8,r2),r3
+    mov     r10,r0
+    sub     r3,r0
+    lds     r0,fpul
+    float   fpul,fr2                ! dz
+    fmov    fr2,fr4
+    fmul    fr2,fr4
+    fadd    fr4,fr1
+    fsqrt   fr1                     ! across
+    mova    .Loh_k,r0
+    mov     r0,r7
+    fmov.s  @r7+,fr6
+    fcmp/gt fr1,fr6
+    bt      oh_zero
+    mov.l   @(12,r8),r1             ! mid
+    mov.l   @(16,r8),r3
+    add     r3,r1
+    mov     r1,r3
+    shll    r3
+    mov     #0,r3
+    addc    r3,r1
+    shar    r1
+    mov     r1,r11
+    mov.l   @(24,r8),r2
+    mov.l   @(4,r2),r3
+    mov     r11,r0
+    sub     r3,r0
+    lds     r0,fpul
+    float   fpul,fr0                ! dy
+    fmac    fr0,fr0,fr5
+    fadd    fr5,fr4
+    fmov.s  @r7,fr5
+    fcmp/gt fr4,fr5
+    bt      oh_zero
+    mov     #1,r12
+    mov.l   @(20,r8),r4
+    tst     r4,r4
+    bt      oh_moving
+    mov.l   @(28,r8),r0             ! a static: the cache
+    jsr     @r0
+    nop
+    mov     r0,r12
+    mov     #2,r1
+    cmp/eq  r1,r12
+    bf      oh_done
+    mov     #1,r12
+    mov.l   @(8,r8),r2              ! the radius
+    mov     #0,r3
+    OH_PTS  r2, r3
+    mov     r15,r1
+    add     #64,r1
+    mov     r9,r0
+    mov.l   r0,@r1
+    mov.l   r11,@(4,r1)
+    mov     r10,r0
+    add     r2,r0
+    mov.l   r0,@(8,r1)
+    mov.l   r9,@(12,r1)
+    mov.l   r11,@(16,r1)
+    mov     r10,r0
+    sub     r2,r0
+    mov.l   r0,@(20,r1)
+    mov.l   @(36,r8),r0
+    mov.l   r0,@r15
+    bsr     oh_try
+    mov     #7,r14
+    mov     r12,r4
+    mov.l   @(32,r8),r0
+    jsr     @r0
+    nop
+    bra     oh_done
+    nop
+oh_moving:
+    mov.l   @(8,r8),r0
+    lds     r0,fpul
+    float   fpul,fr4                ! the radius
+    fdiv    fr1,fr3
+    fneg    fr2
+    fdiv    fr1,fr2
+    fmul    fr4,fr3
+    fmul    fr4,fr2
+    ftrc    fr2,fpul
+    sts     fpul,r4                 ! sx
+    ftrc    fr3,fpul
+    sts     fpul,r6                 ! sz
+    OH_PTS  r4, r6
+    mov.l   @(40,r8),r0
+    mov.l   r0,@r15
+    bsr     oh_try
+    mov     #5,r14
+oh_done:
+    mov     r12,r0
+    bra     oh_out
+    or      #2,r0
+oh_zero:
+    mov     #0,r0
+oh_out:
+    add     #92,r15
+    lds.l   @r15+,pr
+    mov.l   @r15+,r14
+    mov.l   @r15+,r13
+    mov.l   @r15+,r12
+    mov.l   @r15+,r11
+    mov.l   @r15+,r10
+    mov.l   @r15+,r9
+    rts
+    mov.l   @r15+,r8
+! The points while each is hidden: r14 of them, the test in the frame's
+! first word (four up, past the return).
+oh_try:
+    sts.l   pr,@-r15
+    mov     r15,r13
+    add     #8,r13
+1:  mov.l   @r8,r4
+    mov     r13,r5
+    mov.l   @(4,r15),r0
+    jsr     @r0
+    nop
+    extu.b  r0,r12
+    tst     r12,r12
+    bt      2f
+    dt      r14
+    bf/s    1b
+    add     #12,r13
+2:  lds.l   @r15+,pr
+    rts
+    nop
+    .align 2
+.Loh_k:
+    .long   0x45000000              ! 2048.0
+    .long   0x4A800000              ! 4194304.0
+
+! void dc_skybox(const uint32_t *b);   rooms/draw.c M_DrawSkybox
+! The sky, within the window the outside rooms span; none drawn: no outside.
+! b: 0 Output_IsSkyboxEnabled  4 Output_Sky_Draw  8 12 16 20 the outside
+! window (left, top, right, bottom)  24 28 32 36 g_PhdLeft, Top, Right,
+! Bottom  40 &m_Outside
+    .text
+    .align 2
+    .global _dc_skybox
+_dc_skybox:
+    mov.l   r8,@-r15
+    sts.l   pr,@-r15
+    mov     r4,r8
+    mov.l   @r8,r0
+    jsr     @r0
+    nop
+    extu.b  r0,r0
+    tst     r0,r0
+    bt      sk_out
+    mov     #4,r3
+    mov     r8,r1
+    add     #8,r1
+1:  mov.l   @r1,r2
+    mov.l   @r2,r2
+    mov.l   @(16,r1),r0
+    mov.l   r2,@r0
+    dt      r3
+    bf/s    1b
+    add     #4,r1
+    mov.l   @(4,r8),r0
+    jsr     @r0
+    nop
+    extu.b  r0,r0
+    tst     r0,r0
+    bf      sk_out
+    mov.l   @(40,r8),r1
+    mov     #-1,r0
+    mov.l   r0,@r1
+sk_out:
+    lds.l   @r15+,pr
+    rts
+    mov.l   @r15+,r8
+
+! void dc_whole_ranges(int32_t *ranges, int32_t clean, int32_t count,
+!     int32_t z_near_bits, int32_t *range_count);   batcher.c M_WholeRanges
+! The two ranges of a whole mesh: the faces that keep every texel in run 0,
+! the rest in run 1, both at the batcher's nearest z.
+    .align 2
+    .global _dc_whole_ranges
+_dc_whole_ranges:
+    mov     #0,r0
+    mov.l   r0,@r4                  ! start 0
+    mov.l   r5,@(4,r4)              ! count: the clean ones
+    mov.l   r0,@(8,r4)              ! run 0
+    mov.l   r7,@(12,r4)             ! z_near
+    mov.l   r5,@(16,r4)             ! start: past them
+    sub     r5,r6
+    mov.l   r6,@(20,r4)             ! count: the rest
+    mov     #1,r0
+    mov.l   r0,@(24,r4)             ! run 1
+    mov.l   r7,@(28,r4)
+    mov.l   @r15,r1
+    mov     #2,r0
+    rts
+    mov.l   r0,@r1
+
+! void dc_emit_indices(const uint32_t *b);   render/batcher.c M_EmitIndices
+! The faces of a run: each one's page (the reflections' own), the trilinear
+! pass skipping pages with no mipmaps, the state set when the page changes,
+! a run the fast way where it may, else a quad where two faces make one, else
+! a triangle.
+! b: 0 batcher  4 bind  8 indices (uint16)  12 count  16 blend  20 &page
+! 24 1 reflections, 2 the fast way, 8 the trilinear pass  28 bind->page
+! 32 DC_PVR_HasMipmaps  36 DC_PVR_SetState (blend, page, depth)
+! 40 the fast run (batcher, bind, idx, left, page)  44 the probe word or 0
+! 48 &batcher->nat_map  52 the scatter (batcher, idx, n)
+! 56 a quad (batcher, bind, a, b)  60 a triangle (batcher, bind, i0, i1, i2)
+! 64 the verify's check (batcher, idx, last) or 0  68 &batcher->emit_page
+! r8 b  r9 the face  r10 indices left  r11 bind->page  r12 the flags
+! r13 the face's page
+    .macro EI_FAR off, reg
+    mov     #\off,r0
+    mov.l   @(r0,r8),\reg
+    .endm
+    .text
+    .align 2
+    .global _dc_emit_indices
+_dc_emit_indices:
+    mov.l   r8,@-r15
+    mov.l   r9,@-r15
+    mov.l   r10,@-r15
+    mov.l   r11,@-r15
+    mov.l   r12,@-r15
+    mov.l   r13,@-r15
+    sts.l   pr,@-r15
+    mov     r4,r8
+    mov.l   @(8,r8),r9
+    mov.l   @(12,r8),r10
+    mov.l   @(28,r8),r11
+    mov.l   @(24,r8),r12
+ei_loop:
+    mov     #2,r0
+    cmp/gt  r0,r10
+    bf      ei_end
+    EI_FAR  64,r1                   ! the verify's check
+    tst     r1,r1
+    bt      1f
+    mov.l   @r8,r4
+    mov     r9,r5
+    jsr     @r1
+    mov     #0,r6
+1:  mov     r12,r0                  ! the page
+    tst     #1,r0
+    bt      2f
+    bra     3f
+    mov     #-5,r13                 ! DC_PVR_ENV_MAP
+2:  mov.w   @r9,r0
+    extu.w  r0,r0
+    mov.b   @(r0,r11),r13
+3:  mov     r12,r0
+    tst     #8,r0
+    bt      4f
+    mov     r13,r4                  ! trilinear: pages with mipmaps only
+    mov.l   @(32,r8),r0
+    jsr     @r0
+    nop
+    extu.b  r0,r0
+    tst     r0,r0
+    bf      4f
+    add     #6,r9
+    bra     ei_loop
+    add     #-3,r10
+4:  mov.l   @(20,r8),r1
+    mov.l   @r1,r0
+    cmp/eq  r0,r13
+    bt      5f
+    mov.l   r13,@r1
+    EI_FAR  68,r1
+    mov.l   r13,@r1
+    mov.l   @(16,r8),r4
+    mov     r13,r5
+    mov.l   @(36,r8),r0
+    jsr     @r0
+    mov     #1,r6
+5:  mov     r12,r0
+    tst     #2,r0
+    bt      6f
+    mov.l   r13,@-r15               ! the fast way
+    mov.l   @r8,r4
+    mov.l   @(4,r8),r5
+    mov     r9,r6
+    mov     r10,r7
+    mov.l   @(40,r8),r0
+    jsr     @r0
+    nop
+    add     #4,r15
+    cmp/pl  r0
+    bf      6f
+    sub     r0,r10
+    add     r0,r0
+    bra     ei_loop
+    add     r0,r9
+6:  mov.l   @(44,r8),r1             ! the probe
+    tst     r1,r1
+    bt      7f
+    mov.l   @r1,r0
+    add     #1,r0
+    mov.l   r0,@r1
+7:  mov.l   @(48,r8),r1
+    mov.l   @r1,r1
+    tst     r1,r1
+    bt      8f
+    mov.l   @r8,r4                  ! the native batches' scatter
+    mov     r9,r5
+    mov     r10,r6
+    mov     #6,r0
+    cmp/gt  r0,r6
+    bf      9f
+    mov     r0,r6
+9:  mov.l   @(52,r8),r0
+    jsr     @r0
+    nop
+8:  mov     #5,r0                   ! a quad
+    cmp/gt  r0,r10
+    bf      ei_tri
+    mov     r12,r0
+    tst     #1,r0
+    bf      10f
+    mov.w   @(6,r9),r0
+    extu.w  r0,r0
+    mov.b   @(r0,r11),r1
+    cmp/eq  r1,r13
+    bf      ei_tri
+10: mov.l   @r8,r4
+    mov.l   @(4,r8),r5
+    mov     r9,r6
+    mov     r9,r7
+    add     #6,r7
+    mov.l   @(56,r8),r0
+    jsr     @r0
+    nop
+    extu.b  r0,r0
+    tst     r0,r0
+    bt      ei_tri
+    add     #12,r9
+    bra     ei_loop
+    add     #-6,r10
+ei_tri:
+    mov.w   @(4,r9),r0
+    extu.w  r0,r0
+    mov.l   r0,@-r15
+    mov.l   @r8,r4
+    mov.l   @(4,r8),r5
+    mov.w   @r9,r6
+    extu.w  r6,r6
+    mov.w   @(2,r9),r0
+    extu.w  r0,r7
+    mov.l   @(60,r8),r0
+    jsr     @r0
+    nop
+    add     #4,r15
+    add     #6,r9
+    bra     ei_loop
+    add     #-3,r10
+ei_end:
+    EI_FAR  64,r1
+    tst     r1,r1
+    bt      11f
+    mov.l   @r8,r4
+    mov     r9,r5
+    jsr     @r1
+    mov     #1,r6
+11: lds.l   @r15+,pr
+    mov.l   @r15+,r13
+    mov.l   @r15+,r12
+    mov.l   @r15+,r11
+    mov.l   @r15+,r10
+    mov.l   @r15+,r9
+    rts
+    mov.l   @r15+,r8
+
+! void dc_emit_chunk(const uint32_t *b);   render/batcher.c M_EmitChunk
+! A room chunk's two opaque runs (faded: blended), then the trilinear pass
+! over the first, the cel shading kept out of it.
+! b: 0 batcher  4 bind  8 the opaque indices  12 &chunk->start[0]
+! (count[0] eight on)  16 trilinear on  20 faded  24 DC_PVR_SetTrilinear
+! 28 M_EmitIndices  32 &batcher->cel_emit  36 DC_BLEND_ALPHA
+! 40 DC_BLEND_OPAQUE  44 DC_BLEND_PUNCH  48 DC_BLEND_TRILINEAR
+! r8 b  r9 the chunk  r10 trilinear  r11 the run.  Frame: 0 the page
+    .text
+    .align 2
+    .global _dc_emit_chunk
+_dc_emit_chunk:
+    mov.l   r8,@-r15
+    mov.l   r9,@-r15
+    mov.l   r10,@-r15
+    mov.l   r11,@-r15
+    sts.l   pr,@-r15
+    add     #-8,r15
+    mov     r4,r8
+    mov.l   @(12,r8),r9
+    mov     #0,r10                  ! trilinear: on, not faded, faces
+    mov.l   @(16,r8),r0
+    tst     r0,r0
+    bt      1f
+    mov.l   @(20,r8),r0
+    tst     r0,r0
+    bf      1f
+    mov.l   @(8,r9),r0
+    cmp/pl  r0
+    movt    r10
+1:  mov     r10,r4
+    mov.l   @(24,r8),r0
+    jsr     @r0
+    nop
+    mov     #0,r11
+ec_run:
+    mov     r11,r0
+    shll2   r0
+    add     r9,r0
+    mov.l   @(8,r0),r7              ! count
+    tst     r7,r7
+    bt      ec_next
+    mov.l   @r0,r6                  ! start
+    add     r6,r6
+    mov.l   @(8,r8),r0
+    add     r0,r6
+    mov.l   @(36,r8),r1             ! faded: alpha, else opaque or punch
+    mov.l   @(20,r8),r0
+    tst     r0,r0
+    bf      2f
+    mov.l   @(40,r8),r1
+    tst     r11,r11
+    bt      2f
+    mov.l   @(44,r8),r1
+2:  mov     #1,r0
+    rotr    r0                      ! the page: INT32_MIN
+    mov.l   r0,@r15
+    mov     r15,r2
+    mov.l   r2,@-r15
+    mov.l   r1,@-r15
+    mov.l   @r8,r4
+    mov.l   @(4,r8),r5
+    mov.l   @(28,r8),r0
+    jsr     @r0
+    nop
+    add     #8,r15
+ec_next:
+    add     #1,r11
+    mov     #2,r0
+    cmp/ge  r0,r11
+    bf      ec_run
+    tst     r10,r10
+    bt      ec_out
+    mov.l   @(32,r8),r1             ! the second pass, no cel shading
+    mov.b   @r1,r0
+    mov.l   r0,@(4,r15)
+    mov     #0,r0
+    mov.b   r0,@r1
+    mov     #1,r0
+    rotr    r0
+    mov.l   r0,@r15
+    mov     r15,r2
+    mov.l   r2,@-r15
+    mov.l   @(48,r8),r0
+    mov.l   r0,@-r15
+    mov.l   @r8,r4
+    mov.l   @(4,r8),r5
+    mov.l   @r9,r6
+    add     r6,r6
+    mov.l   @(8,r8),r0
+    add     r0,r6
+    mov.l   @(8,r9),r7
+    mov.l   @(28,r8),r0
+    jsr     @r0
+    nop
+    add     #8,r15
+    mov.l   @(4,r15),r0             ! cel_emit back
+    mov.l   @(32,r8),r1
+    mov.b   r0,@r1
+    mov     #0,r4
+    mov.l   @(24,r8),r0
+    jsr     @r0
+    nop
+ec_out:
+    add     #8,r15
+    lds.l   @r15+,pr
+    mov.l   @r15+,r11
+    mov.l   @r15+,r10
+    mov.l   @r15+,r9
+    rts
+    mov.l   @r15+,r8
+
+! void dc_pvr_set_state(int32_t blend, int32_t page, int32_t depth,
+!     const uint32_t *ctx);   render/pvr.c DC_PVR_SetState
+! The blend (punch-through as alpha in variant 3), the page (a special one
+! kept only when it is there, else a loaded page in range, else none), the
+! depth test and the list; the state then to be compiled again.
+! ctx: 0 &m_Blend  4 &m_Page  8 &m_DepthTest  12 &m_Current
+! 16 &m_StateDirty  20 &m_PtVariant  24 &m_Capture.valid  28 &m_LoadingText
+! 32 &m_Picture  36 &m_Video  40 &m_ShadowMap  44 &m_EnvMap
+! 48 &m_Pages.count  52 m_Pages.ptr  56 m_Lists  60 sizeof(M_LIST)
+! 64 PUNCH  68 PUNCH_SHADE  72 ALPHA  76 OPAQUE (DC_BLEND)
+    .macro SS_FAR off, reg
+    mov     #\off,r0
+    mov.l   @(r0,r7),\reg
+    .endm
+    .text
+    .align 2
+    .global _dc_pvr_set_state
+_dc_pvr_set_state:
+    SS_FAR  64,r1                   ! punch-through in variant 3: alpha
+    cmp/eq  r1,r4
+    bf      1f
+    mov.l   @(20,r7),r1
+    mov.l   @r1,r1
+    mov     #3,r2
+    cmp/eq  r2,r1
+    bf      1f
+    SS_FAR  72,r4
+1:  mov.l   @r7,r1
+    mov.l   r4,@r1                  ! m_Blend
+    mov     r5,r0                   ! the page
+    cmp/eq  #-2,r0
+    bf      2f
+    mov.l   @(24,r7),r1
+    bra     ss_byte
+    mov.b   @r1,r1
+2:  cmp/eq  #-3,r0
+    bf      3f
+    bra     ss_word
+    mov.l   @(28,r7),r1
+3:  cmp/eq  #-6,r0
+    bf      4f
+    bra     ss_word
+    mov.l   @(32,r7),r1
+4:  cmp/eq  #-7,r0
+    bf      5f
+    bra     ss_word
+    mov.l   @(36,r7),r1
+5:  cmp/eq  #-4,r0
+    bf      6f
+    bra     ss_word
+    mov.l   @(40,r7),r1
+6:  cmp/eq  #-5,r0
+    bf      7f
+    bra     ss_word
+    mov.l   @(44,r7),r1
+7:  cmp/pz  r5                      ! a page of the level
+    bf      ss_none
+    mov.l   @(48,r7),r1
+    mov.l   @r1,r1
+    cmp/ge  r1,r5
+    bt      ss_none
+    mov.l   @(52,r7),r1
+    mov     r5,r0
+    shll2   r0
+    mov.l   @(r0,r1),r1
+    bra     ss_have
+    tst     r1,r1
+ss_word:
+    mov.l   @r1,r1
+ss_byte:
+    tst     r1,r1
+ss_have:
+    bf      ss_page
+ss_none:
+    mov     #-1,r5
+ss_page:
+    mov.l   @(4,r7),r1
+    mov.l   r5,@r1                  ! m_Page
+    mov.l   @(8,r7),r1
+    mov.b   r6,@r1                  ! m_DepthTest
+    SS_FAR  56,r2                   ! the list
+    SS_FAR  76,r1
+    cmp/eq  r1,r4
+    bt      ss_list
+    SS_FAR  60,r3
+    SS_FAR  64,r1
+    cmp/eq  r1,r4
+    bt      8f
+    SS_FAR  68,r1
+    cmp/eq  r1,r4
+    bt      8f
+    bra     ss_list
+    add     r3,r2                   ! the second
+8:  add     r3,r2
+    add     r3,r2                   ! the third
+ss_list:
+    mov.l   @(12,r7),r1
+    mov.l   r2,@r1                  ! m_Current
+    mov.l   @(16,r7),r1
+    mov     #1,r0
+    rts
+    mov.b   r0,@r1                  ! m_StateDirty
+
+! void dc_xf_planes(const uint32_t *c, float *out);
+! render/batcher.c M_TransformInstance
+! The sides past which faces are dropped: the screen's middle, or within a
+! room's window onto it (a margin out); and the sides as planes through the
+! eye (per side the factors of x or y, and of z).
+! c: 0 half_w  4 half_h  8 proj_x  12 proj_y (floats)  16 a window
+! 20 x  24 y  28 width  32 height (ints)  36 wide_x  40 center_x
+! 44 center_y (floats)
+! out (M_XFORM): 0 left  4 right  8 top  12 bottom  16 planes[4][2]
+! fr4 left  fr5 right  fr6 top  fr7 bottom  fr8 the margin  fr9 wide_x
+! fr10 center_x  fr11 center_y
+    .text
+    .align 2
+    .global _dc_xf_planes
+_dc_xf_planes:
+    mov     r4,r1
+    fmov.s  @r1+,fr5
+    fmov.s  @r1+,fr7
+    fmov    fr5,fr4
+    fneg    fr4
+    fmov    fr7,fr6
+    fneg    fr6
+    mov.l   @(16,r4),r0
+    tst     r0,r0
+    bt      xp_planes
+    mov     #4,r0
+    lds     r0,fpul
+    float   fpul,fr8
+    mov     r4,r1
+    add     #36,r1
+    fmov.s  @r1+,fr9
+    fmov.s  @r1+,fr10
+    fmov.s  @r1,fr11
+    mov.l   @(20,r4),r2             ! x
+    lds     r2,fpul                 ! left: x * wide - cx - margin, the most
+    float   fpul,fr0
+    fmul    fr9,fr0
+    fsub    fr10,fr0
+    fsub    fr8,fr0
+    fcmp/gt fr0,fr4
+    bt      1f
+    fmov    fr0,fr4
+1:  mov.l   @(28,r4),r0             ! right: (x + w) * wide - cx + margin
+    add     r2,r0
+    lds     r0,fpul
+    float   fpul,fr0
+    fmul    fr9,fr0
+    fsub    fr10,fr0
+    fadd    fr8,fr0
+    fcmp/gt fr5,fr0
+    bt      2f
+    fmov    fr0,fr5
+2:  mov.l   @(24,r4),r2             ! top: y - h - cy - margin
+    mov.l   @(32,r4),r0
+    mov     r2,r3
+    sub     r0,r3
+    lds     r3,fpul
+    float   fpul,fr0
+    fsub    fr11,fr0
+    fsub    fr8,fr0
+    fcmp/gt fr0,fr6
+    bt      3f
+    fmov    fr0,fr6
+3:  lds     r2,fpul                 ! bottom: y - cy + margin
+    float   fpul,fr0
+    fsub    fr11,fr0
+    fadd    fr8,fr0
+    fcmp/gt fr7,fr0
+    bt      xp_planes
+    fmov    fr0,fr7
+xp_planes:
+    mov     r4,r1
+    add     #8,r1
+    fmov.s  @r1+,fr0                ! px
+    fmov.s  @r1,fr1                 ! py
+    mov     r5,r1
+    add     #48,r1
+    fmov    fr7,fr2
+    fneg    fr2
+    fmov.s  fr2,@-r1                ! { py, -bottom }
+    fmov.s  fr1,@-r1
+    fmov.s  fr6,@-r1                ! { -py, top }
+    fmov    fr1,fr2
+    fneg    fr2
+    fmov.s  fr2,@-r1
+    fmov    fr5,fr2                 ! { px, -right }
+    fneg    fr2
+    fmov.s  fr2,@-r1
+    fmov.s  fr0,@-r1
+    fmov.s  fr4,@-r1                ! { -px, left }
+    fmov    fr0,fr2
+    fneg    fr2
+    fmov.s  fr2,@-r1
+    fmov.s  fr7,@-r1
+    fmov.s  fr6,@-r1
+    fmov.s  fr5,@-r1
+    rts
+    fmov.s  fr4,@-r1

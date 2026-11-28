@@ -1,0 +1,93 @@
+﻿date 2026-11-28 17:30:08
+build DC build 1248
+game tr2
+demo 0
+mode 0 (640x480), shadows 5, bump 1, 30 fps
+frames 297 in 33478 ms
+fps avg 8.8, min 1.8, best frame 47.6 ms
+frame ms: median 87, 99% under 201, worst 540.9
+frames over 35 ms: 297 (100%)
+per frame, average / worst (ms, or counts and KiB):
+  logic  29.3 / 423.2
+  stage  20.6 / 272.1
+  pass   50.8 / 205.3
+  submit 1.4 / 4.7
+  map    10.3 / 25.2
+  mwait  0.0 / 0.0
+  wait   0.0 / 0.0
+  pvr    7.5 / 10.0
+  polys  627 / 1055
+  inst   47 / 109
+  verts  3594 / 7137
+  OP     34 / 59 KiB
+  TR     59 / 112 KiB
+  PT     0 / 0 KiB
+  MOD    0 / 0 KiB
+  xform  18.0 / 176.3
+probes, average per frame (us or counts):
+  ev=0 lua=0 rem=0 inp=0 items=0 fx=0 lara=0 post=0 end=0 ctrl=0 mctl=0 flip=0 log=0 tcyc=0
+  tuvw=0 tcomp=0 vroom=754 vobj=2788 vgen=51 soft=0 emit=2587 cel=0 bump=0 envp=0 sscene=0
+  spre=0 sbounds=0 ssky=0 sroom=0 sstat=0 sitem=0 slara=0 sfx=0 spaint=0 sgflush=0 sui=0
+  soflush=0 nrooms=4 llight=0 lshadow=0 lmesh=0 lwater=0 ljoint=0 lhair=0 lequip=0 lblend=0
+  troom=0 tplain=0 tgen=0 gown=37 genv=0 gfog=0 gbill=0 goth=14 equad=7 etri=1 eclip=30
+  eout=1 eback=12 msil=0 mend=0 src0=0 src1=0 src2=0 src3=0 src4=0 src5=0 src6=0 src7=0
+  src8=0 src9=0 plprep=0 pvol=0 ppsoft=0 pdrawi=0 ptransp=0 pntransp=47 udraw=0 uops=0
+  ilight=0 lweld=0 aruns=191 afaces=1441 acfaces=42 aempty=38 rall=820 rplain=63 rdyn=540
+  rflick=0 rvary=0 rnw=147 rfog=0 rhit=421 ctest=0 chide=0 croom=0 qtest=0 qhide=0 otest=5
+  ohide=0 otime=0 ectl=0 ectln=0 edraw=0 edrawn=1 ownf=35 owns=0 groom=0 gobj=16 gfogc=0
+  genvc=0 gother=0 iwalk=0 imesh=0 eclipc=0 ebackc=0 dpre=0 dpost=0 dtail=0 sefr=0 sfxm=0
+  sspk=0 srope=0 sflare=0 mphase=0 mlua=0 mbegin=0 mevict=0 ltarget=0 lsmash=0 lhairc=0
+  bshadek=0 bshadeu=0 bshine=0 bflush=0 bfill=1 breset=1 bnobud=0 bpass=1 brooms=1
+  bpnear=19 bgrids=8 bgridg=9 naiinfo=0 nmood=0 nanim=0 closu=0 closn=8
+frame length histogram (ms: frames):
+  47:2 48:5 49:6 52:3 53:1 56:4 57:2 58:1 59:5 60:6 61:3 62:1 63:1 65:2 66:1 67:2 68:5 69:7
+  70:12 71:8 72:13 73:7 74:7 75:7 76:5 77:4 78:2 79:2 80:3 81:3 82:8 83:7 84:1 85:1 86:3
+  87:1 89:3 90:2 91:2 93:4 94:3 96:2 98:1 99:1 100:3 102:3 103:2 104:3 105:2 106:3 107:1
+  108:3 111:2 112:1 113:1 115:2 119:1 122:1 123:1 125:2 126:1 129:1 130:2 134:1 135:1 136:2
+  139:4 140:2 142:1 145:1 146:3 149:1 151:2 152:2 153:1 154:1 155:2 159:1 160:1 161:3 162:2
+  163:1 167:1 168:2 169:4 170:1 171:3 172:1 173:1 174:2 175:1 176:3 180:2 182:1 184:1 188:1
+  190:1 193:1 194:1 198:3 199:2 >200:29
+frame length by frame (ms), 24 a line, from the middle:
+ 0100: 86 94 100 103 170 202 169 169 176 206 171 153 140 160 171 167 169 122 154 171 136 125 161 146
+ 0124: 108 111 93 96 105 102 100 108 102 98 102 82 66 60 59 69 115 76 67 73 104 111 130 119
+ 0148: 139 151 136 93 82 75 82 74 75 89 82 82 76 89 82 86 75 90 84 83 77 91 83 83
+ 0172: 74 81 75 76 82 74 75 80 73 75 81 75 77 79 73 70 72 65 65 69 69 76 68 70
+ logic (1/4 ms) from frame 148: 118 164 123 128 92 64 95 63 65 111 61 91 64 109 60 106 61 113 64 92 60 108 58 91
+ stage (1/4 ms) from frame 148: 88 82 76 83 77 72 70 70 73 74 74 77 78 77 70 72 73 71 74 75 80 81 74 74
+ pass (1/4 ms) from frame 148: 255 255 255 118 117 117 117 117 117 125 122 117 117 125 124 119 119 129 126 120 121 131
+ map (1/4 ms) from frame 148: 41 41 41 36 36 41 41 41 40 41 67 41 41 41 68 41 41 41 68 41 41 41 68 41
+ frame (ms) from frame 148: 139 151 136 93 82 75 82 74 75 89 82 82 76 89 82 86 75 90 84 83 77 91 83 83
+worst frames (60 ms or more), worst first, times in tenths of ms; under each, the probes over 1 ms:
+ #1 540ms logic 4232 stage 378 pass 716 submit 17 map 64 mwait 0 wait 0 pvr 75 polys 742 inst 27 verts 3082
+    vobj=2296 emit=2979 afaces=1261
+ #93 394ms logic 428 stage 2721 pass 640 submit 18 map 135 mwait 0 wait 0 pvr 75 polys 810 inst 79 verts 4959
+    vroom=1127 vobj=3816 emit=5456 afaces=2104 rall=1155 rdyn=1127
+ #91 276ms logic 405 stage 1631 pass 579 submit 14 map 135 mwait 0 wait 0 pvr 75 polys 685 inst 66 verts 4093
+    vroom=1127 vobj=2942 emit=5107 afaces=1684 rall=1155 rdyn=1127
+ #87 263ms logic 250 stage 196 pass 2053 submit 13 map 124 mwait 0 wait 0 pvr 75 polys 622 inst 50 verts 4027
+    vroom=1127 vobj=2884 emit=4690 afaces=1644 rall=1155 rdyn=1127
+ #8 237ms logic 361 stage 280 pass 1647 submit 20 map 64 mwait 0 wait 0 pvr 75 polys 955 inst 48 verts 4536
+    vroom=1912 vobj=2568 emit=16039 afaces=1945 rall=1912 rdyn=1043
+ #94 229ms logic 1251 stage 218 pass 647 submit 16 map 163 mwait 0 wait 0 pvr 75 polys 761 inst 72 verts 4848
+    vroom=1058 vobj=3774 emit=4084 afaces=2024 rall=1175 rdyn=1114
+ #29 226ms logic 678 stage 281 pass 1186 submit 47 map 65 mwait 0 wait 0 pvr 75 polys 898 inst 106 verts 4671
+    vroom=1749 vobj=2650 emit=4551 afaces=2009 rall=1749 rdyn=1315
+ #21 221ms logic 598 stage 237 pass 1296 submit 22 map 64 mwait 0 wait 0 pvr 75 polys 1005 inst 84 verts 5583
+    vroom=2925 vobj=2490 emit=8644 afaces=2440 rall=2925 rdyn=1616 rnw=1309 rhit=1557
+ #23 220ms logic 613 stage 223 pass 1285 submit 22 map 64 mwait 0 wait 0 pvr 75 polys 1022 inst 88 verts 5252
+    vroom=2590 vobj=2466 emit=6435 afaces=2308 rall=2590 rdyn=1504 rnw=1086 rhit=1400
+ #30 220ms logic 701 stage 271 pass 1146 submit 21 map 63 mwait 0 wait 0 pvr 75 polys 886 inst 107 verts 4439
+    vroom=1545 vobj=2610 emit=4697 afaces=1911 rall=1545 rdyn=1027
+ #28 216ms logic 575 stage 250 pass 1254 submit 21 map 64 mwait 0 wait 0 pvr 75 polys 955 inst 102 verts 5044
+    vroom=2138 vobj=2650 emit=6617 afaces=2174 rall=2138 rdyn=1228 rhit=1165
+ #32 215ms logic 688 stage 242 pass 1143 submit 20 map 62 mwait 0 wait 0 pvr 75 polys 888 inst 107 verts 4807
+    vroom=1925 vobj=2610 emit=4955 afaces=2094 rall=1925 rnw=1041 rhit=1034
+ #25 215ms logic 653 stage 224 pass 1195 submit 21 map 63 mwait 0 wait 0 pvr 75 polys 963 inst 98 verts 5272
+    vroom=2534 vobj=2506 emit=6833 afaces=2327 rall=2534 rdyn=1448 rnw=1086 rhit=1373
+ #31 213ms logic 605 stage 268 pass 1177 submit 22 map 64 mwait 0 wait 0 pvr 75 polys 919 inst 109 verts 4815
+    vroom=1925 vobj=2610 emit=5440 afaces=2098 rall=1925 rdyn=1027 rhit=1034
+ #22 213ms logic 531 stage 231 pass 1281 submit 22 map 65 mwait 0 wait 0 pvr 75 polys 1012 inst 86 verts 5434
+    vroom=2764 vobj=2490 emit=7886 afaces=2377 rall=2764 rdyn=1622 rnw=1142 rhit=1481
+ #17 213ms logic 401 stage 457 pass 1186 submit 20 map 65 mwait 0 wait 0 pvr 75 polys 958 inst 69 verts 5582
+    vroom=2840 vobj=2634 emit=7311 afaces=2438 rall=2840 rdyn=1425 rnw=1415 rhit=1530
+summary: BENCH 297 frames  avg 8.8 fps  min 1.8  slow 100% | logic 29.3 stage 20.6 pass 50.8 map 10.3 pvr 7.5 ms

@@ -16,6 +16,16 @@
 #include <trx/game/ui/menu.h>
 #include <trx/game/viewport.h>
 
+#if defined(__DREAMCAST__)
+    #include <trx/core/log.h>
+
+    #include <stddef.h>
+    #include <string.h>
+extern uint32_t g_DC_AsmOff4;
+extern uint32_t g_DC_AsmOff5;
+extern uint32_t g_DC_AsmOff6;
+#endif
+
 // clang-format off
 #define M_LF_PICKUP_SCION              44
 #define M_LF_PICKUP_GOLD_BAR           113
@@ -127,7 +137,25 @@ static void M_MidasKill(ITEM *const item, COLL_INFO *const coll)
     Twinkle_SparkleItem(item, lara->mesh_effects);
 }
 
-static void M_Breath(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+static void M_XMFloor(ITEM *const item)
+{
+    int16_t room_num = item->room_num;
+    const SECTOR *const sector = Room_GetSector(item->pos, &room_num);
+    item->pos.y = Room_GetHeight(sector, item->pos);
+}
+
+static void M_XMHips(ITEM *const item)
+{
+    XYZ_32 pos = {};
+    Lara_GetMeshPos(LM_HIPS, &pos);
+    item->pos.x = pos.x;
+    item->pos.z = pos.z;
+    Interpolation_RememberItem(item);
+}
+#endif
+
+static void M_BreathC(ITEM *const item, COLL_INFO *const coll)
 {
     Item_SwitchToAnim(item, LA(LA_STAND_IDLE), 0);
     item->goal_anim_state = LS(LS_STOP);
@@ -141,7 +169,117 @@ static void M_Breath(ITEM *const item, COLL_INFO *const coll)
     Viewport_AlterFOV(-1, FOV_MODE_GAME);
 }
 
-static void M_YetiKill(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_extra_misc). TRX_DC_ASMOFF6 bit 2147483648 turns
+// it off.
+extern void dc_lara_extra_misc(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_Breath(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 2147483648u) != 0) {
+        M_BreathC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = false;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[29] = {
+        (uint32_t)item,
+        0,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_STAND_IDLE)),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)(LS(LS_STOP)),
+        (uint32_t)&lara->extra_anim,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)CAM_HEAVY,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)Viewport_AlterFOV,
+        (uint32_t)FOV_MODE_GAME,
+        (uint32_t)&g_Camera.num,
+        (uint32_t)Camera_GetDynamicFixedObjectIdx,
+        (uint32_t)CAM_FIXED,
+        (uint32_t)&g_Camera.speed,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&item->gravity,
+        (uint32_t)Lara_Kill,
+        (uint32_t)M_XMFloor,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_Animate,
+        (uint32_t)&g_Config.gameplay.enable_cinematics,
+        (uint32_t)M_XMHips,
+    };
+    dc_lara_extra_misc(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_BreathC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[breath-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[breath-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_Breath M_BreathC
+#endif
+
+#if defined(__DREAMCAST__)
+static int32_t M_XCWater(const ITEM *const item)
+{
+    return Room_GetWaterHeight(item->pos, item->room_num);
+}
+#endif
+
+static void M_YetiKillC(ITEM *const item, COLL_INFO *const coll)
 {
     g_Camera.target_angle = M_CAM_YETI_KILL_ANGLE;
     g_Camera.target_distance = M_CAM_YETI_KILL_DISTANCE;
@@ -152,7 +290,108 @@ static void M_YetiKill(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_SharkKill(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+_Static_assert(sizeof(CAMERA_FLAGS) == 4 && sizeof(CAMERA_TYPE) == 4, "dc_lara_extra_cam");
+// In assembly (creature_sh4.S, dc_lara_extra_cam). TRX_DC_ASMOFF6 bit 16777216 turns
+// it off.
+extern void dc_lara_extra_cam(const uint32_t *c);
+extern uint32_t g_DC_AsmOff6;
+
+static void M_YetiKill(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 16777216u) != 0) {
+        M_YetiKillC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[26] = {
+        (uint32_t)item,
+        0,
+        (uint32_t)&g_Camera.target_angle,
+        (uint32_t)&g_Camera.target_distance,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)&g_Camera.flags,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_TestFrameRange,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_XCWater,
+        (uint32_t)NO_HEIGHT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)LS_EXTRA_TREX_KILL,
+        (uint32_t)LS_EXTRA_TORSO_KILL,
+        (uint32_t)CF_FOLLOW_CENTRE,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)(int32_t)(M_CAM_YETI_KILL_ANGLE),
+        (uint32_t)(int32_t)(M_CAM_YETI_KILL_DISTANCE),
+        (uint32_t)(int32_t)(0),
+        (uint32_t)(int32_t)(M_LF_YETI_DEATH_TIMER_DELAY),
+        (uint32_t)M_LF_SHARK_DEATH_END,
+        (uint32_t)M_CAM_TORSO_KILL_DISTANCE,
+    };
+    dc_lara_extra_cam(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_YetiKillC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[yetikill-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[yetikill-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_YetiKill M_YetiKillC
+#endif
+
+static void M_SharkKillC(ITEM *const item, COLL_INFO *const coll)
 {
     g_Camera.target_angle = M_CAM_SHARK_KILL_ANGLE;
     g_Camera.target_distance = M_CAM_SHARK_KILL_DISTANCE;
@@ -172,20 +411,317 @@ static void M_SharkKill(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_Airlock(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_extra_cam). TRX_DC_ASMOFF6 bit 16777216 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_SharkKill(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 16777216u) != 0) {
+        M_SharkKillC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[26] = {
+        (uint32_t)item,
+        1,
+        (uint32_t)&g_Camera.target_angle,
+        (uint32_t)&g_Camera.target_distance,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)&g_Camera.flags,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_TestFrameRange,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_XCWater,
+        (uint32_t)NO_HEIGHT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)LS_EXTRA_TREX_KILL,
+        (uint32_t)LS_EXTRA_TORSO_KILL,
+        (uint32_t)CF_FOLLOW_CENTRE,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)(int32_t)(M_CAM_SHARK_KILL_ANGLE),
+        (uint32_t)(int32_t)(M_CAM_SHARK_KILL_DISTANCE),
+        (uint32_t)(int32_t)(0),
+        (uint32_t)(int32_t)(M_LF_SHARK_DEATH_TIMER_DELAY),
+        (uint32_t)M_LF_SHARK_DEATH_END,
+        (uint32_t)M_CAM_TORSO_KILL_DISTANCE,
+    };
+    dc_lara_extra_cam(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_SharkKillC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[sharkkill-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[sharkkill-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_SharkKill M_SharkKillC
+#endif
+
+static void M_AirlockC(ITEM *const item, COLL_INFO *const coll)
 {
     g_Camera.target_angle = M_CAM_AIRLOCK_ANGLE;
     g_Camera.target_elevation = M_CAM_AIRLOCK_ELEVATION;
 }
 
-static void M_GongBong(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_extra_cam). TRX_DC_ASMOFF6 bit 16777216 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_Airlock(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 16777216u) != 0) {
+        M_AirlockC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[26] = {
+        (uint32_t)item,
+        2,
+        (uint32_t)&g_Camera.target_angle,
+        (uint32_t)&g_Camera.target_distance,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)&g_Camera.flags,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_TestFrameRange,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_XCWater,
+        (uint32_t)NO_HEIGHT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)LS_EXTRA_TREX_KILL,
+        (uint32_t)LS_EXTRA_TORSO_KILL,
+        (uint32_t)CF_FOLLOW_CENTRE,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)(int32_t)(M_CAM_AIRLOCK_ANGLE),
+        (uint32_t)(int32_t)(0),
+        (uint32_t)(int32_t)(M_CAM_AIRLOCK_ELEVATION),
+        (uint32_t)(int32_t)(0),
+        (uint32_t)M_LF_SHARK_DEATH_END,
+        (uint32_t)M_CAM_TORSO_KILL_DISTANCE,
+    };
+    dc_lara_extra_cam(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_AirlockC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[airlock-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[airlock-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_Airlock M_AirlockC
+#endif
+
+static void M_GongBongC(ITEM *const item, COLL_INFO *const coll)
 {
     g_Camera.target_angle = M_CAM_GONG_BONG_ANGLE;
     g_Camera.target_elevation = M_CAM_GONG_BONG_ELEVATION;
     g_Camera.target_distance = M_CAM_GONG_BONG_DISTANCE;
 }
 
-static void M_BeastKill(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_extra_cam). TRX_DC_ASMOFF6 bit 16777216 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_GongBong(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 16777216u) != 0) {
+        M_GongBongC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[26] = {
+        (uint32_t)item,
+        3,
+        (uint32_t)&g_Camera.target_angle,
+        (uint32_t)&g_Camera.target_distance,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)&g_Camera.flags,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_TestFrameRange,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_XCWater,
+        (uint32_t)NO_HEIGHT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)LS_EXTRA_TREX_KILL,
+        (uint32_t)LS_EXTRA_TORSO_KILL,
+        (uint32_t)CF_FOLLOW_CENTRE,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)(int32_t)(M_CAM_GONG_BONG_ANGLE),
+        (uint32_t)(int32_t)(M_CAM_GONG_BONG_DISTANCE),
+        (uint32_t)(int32_t)(M_CAM_GONG_BONG_ELEVATION),
+        (uint32_t)(int32_t)(0),
+        (uint32_t)M_LF_SHARK_DEATH_END,
+        (uint32_t)M_CAM_TORSO_KILL_DISTANCE,
+    };
+    dc_lara_extra_cam(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_GongBongC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[gongbong-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[gongbong-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_GongBong M_GongBongC
+#endif
+
+static void M_BeastKillC(ITEM *const item, COLL_INFO *const coll)
 {
     g_Camera.flags = CF_FOLLOW_CENTRE;
     g_Camera.target_angle = M_CAM_BEAST_KILL_ANGLE;
@@ -202,13 +738,211 @@ static void M_BeastKill(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_WillardKill(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_extra_cam). TRX_DC_ASMOFF6 bit 16777216 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_BeastKill(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 16777216u) != 0) {
+        M_BeastKillC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[26] = {
+        (uint32_t)item,
+        4,
+        (uint32_t)&g_Camera.target_angle,
+        (uint32_t)&g_Camera.target_distance,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)&g_Camera.flags,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_TestFrameRange,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_XCWater,
+        (uint32_t)NO_HEIGHT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)LS_EXTRA_TREX_KILL,
+        (uint32_t)LS_EXTRA_TORSO_KILL,
+        (uint32_t)CF_FOLLOW_CENTRE,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)(int32_t)(M_CAM_BEAST_KILL_ANGLE),
+        (uint32_t)(int32_t)(0),
+        (uint32_t)(int32_t)(M_CAM_BEAST_KILL_ELEVATION),
+        (uint32_t)(int32_t)(M_LF_TREX_DEATH_TIMER_DELAY),
+        (uint32_t)M_LF_SHARK_DEATH_END,
+        (uint32_t)M_CAM_TORSO_KILL_DISTANCE,
+    };
+    dc_lara_extra_cam(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_BeastKillC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[beastkill-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[beastkill-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_BeastKill M_BeastKillC
+#endif
+
+static void M_WillardKillC(ITEM *const item, COLL_INFO *const coll)
 {
     g_Camera.type = CAM_CHASE;
     g_Camera.flags = CF_FOLLOW_CENTRE;
     g_Camera.target_angle = M_CAM_BEAST_KILL_ANGLE;
     g_Camera.target_elevation = M_CAM_BEAST_KILL_ELEVATION;
 }
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_extra_cam). TRX_DC_ASMOFF6 bit 16777216 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_WillardKill(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 16777216u) != 0) {
+        M_WillardKillC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = true;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[26] = {
+        (uint32_t)item,
+        5,
+        (uint32_t)&g_Camera.target_angle,
+        (uint32_t)&g_Camera.target_distance,
+        (uint32_t)&g_Camera.target_elevation,
+        (uint32_t)&g_Camera.flags,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_TestFrameRange,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)M_XCWater,
+        (uint32_t)NO_HEIGHT,
+        (uint32_t)&item->pos.y,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)LS_EXTRA_TREX_KILL,
+        (uint32_t)LS_EXTRA_TORSO_KILL,
+        (uint32_t)CF_FOLLOW_CENTRE,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)(int32_t)(M_CAM_BEAST_KILL_ANGLE),
+        (uint32_t)(int32_t)(0),
+        (uint32_t)(int32_t)(M_CAM_BEAST_KILL_ELEVATION),
+        (uint32_t)(int32_t)(0),
+        (uint32_t)M_LF_SHARK_DEATH_END,
+        (uint32_t)M_CAM_TORSO_KILL_DISTANCE,
+    };
+    dc_lara_extra_cam(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_WillardKillC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[willardkill-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[willardkill-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_WillardKill M_WillardKillC
+#endif
 
 static void M_RapidsDrown(ITEM *const item, COLL_INFO *const coll)
 {
@@ -279,7 +1013,7 @@ static void M_EndHouse(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_TrainKill(ITEM *const item, COLL_INFO *const coll)
+static void M_TrainKillC(ITEM *const item, COLL_INFO *const coll)
 {
     g_Camera.num = Camera_GetDynamicFixedObjectIdx();
     g_Camera.type = CAM_FIXED;
@@ -299,7 +1033,109 @@ static void M_TrainKill(ITEM *const item, COLL_INFO *const coll)
     }
 }
 
-static void M_JailWakeUp(ITEM *const item, COLL_INFO *const coll)
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_extra_misc). TRX_DC_ASMOFF6 bit 2147483648 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_TrainKill(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 2147483648u) != 0) {
+        M_TrainKillC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = false;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[29] = {
+        (uint32_t)item,
+        1,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_STAND_IDLE)),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)(LS(LS_STOP)),
+        (uint32_t)&lara->extra_anim,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)CAM_HEAVY,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)Viewport_AlterFOV,
+        (uint32_t)FOV_MODE_GAME,
+        (uint32_t)&g_Camera.num,
+        (uint32_t)Camera_GetDynamicFixedObjectIdx,
+        (uint32_t)CAM_FIXED,
+        (uint32_t)&g_Camera.speed,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&item->gravity,
+        (uint32_t)Lara_Kill,
+        (uint32_t)M_XMFloor,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_Animate,
+        (uint32_t)&g_Config.gameplay.enable_cinematics,
+        (uint32_t)M_XMHips,
+    };
+    dc_lara_extra_misc(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_TrainKillC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[trainkill-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[trainkill-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_TrainKill M_TrainKillC
+#endif
+
+static void M_JailWakeUpC(ITEM *const item, COLL_INFO *const coll)
 {
     if (!Item_TestFrameEqual(item, -2)) {
         return;
@@ -316,6 +1152,108 @@ static void M_JailWakeUp(ITEM *const item, COLL_INFO *const coll)
     item->pos.z = pos.z;
     Interpolation_RememberItem(item);
 }
+
+#if defined(__DREAMCAST__)
+// In assembly (creature_sh4.S, dc_lara_extra_misc). TRX_DC_ASMOFF6 bit 2147483648 turns
+// it off.
+extern uint32_t g_DC_AsmOff6;
+
+static void M_JailWakeUp(ITEM *const item, COLL_INFO *const coll)
+{
+    if ((g_DC_AsmOff6 & 2147483648u) != 0) {
+        M_JailWakeUpC(item, coll);
+        return;
+    }
+    LARA_INFO *const lara = Lara_GetLaraInfo();
+    (void)lara;
+    #if defined(DC_EMIT_VERIFY)
+    const bool check = false;
+    static ITEM item0;
+    static LARA_INFO lara0;
+    static COLL_INFO coll0;
+    static CAMERA_INFO camera0;
+    item0 = *item;
+    lara0 = *lara;
+    coll0 = *coll;
+    camera0 = g_Camera;
+    #endif
+    const uint32_t c[29] = {
+        (uint32_t)item,
+        2,
+        (uint32_t)Item_SwitchToAnim,
+        (uint32_t)(int32_t)(LA(LA_STAND_IDLE)),
+        (uint32_t)&item->goal_anim_state,
+        (uint32_t)&item->current_anim_state,
+        (uint32_t)(int32_t)(LS(LS_STOP)),
+        (uint32_t)&lara->extra_anim,
+        (uint32_t)&lara->gun_status,
+        (uint32_t)LGS_ARMLESS,
+        (uint32_t)&g_Camera.type,
+        (uint32_t)CAM_HEAVY,
+        (uint32_t)CAM_CHASE,
+        (uint32_t)Viewport_AlterFOV,
+        (uint32_t)FOV_MODE_GAME,
+        (uint32_t)&g_Camera.num,
+        (uint32_t)Camera_GetDynamicFixedObjectIdx,
+        (uint32_t)CAM_FIXED,
+        (uint32_t)&g_Camera.speed,
+        (uint32_t)&lara->hit_direction,
+        (uint32_t)(int32_t)(DIR_UNKNOWN),
+        (uint32_t)&item->gravity,
+        (uint32_t)Lara_Kill,
+        (uint32_t)M_XMFloor,
+        (uint32_t)Item_TestFrameEqual,
+        (uint32_t)&lara->death_timer,
+        (uint32_t)Item_Animate,
+        (uint32_t)&g_Config.gameplay.enable_cinematics,
+        (uint32_t)M_XMHips,
+    };
+    dc_lara_extra_misc(c);
+    #if defined(DC_EMIT_VERIFY)
+    if (check) {
+        static uint32_t runs;
+        static uint32_t bad;
+        static ITEM item1;
+        static LARA_INFO lara1;
+        static COLL_INFO coll1;
+        static CAMERA_INFO camera1;
+        item1 = *item;
+        lara1 = *lara;
+        coll1 = *coll;
+        camera1 = g_Camera;
+        *item = item0;
+        *lara = lara0;
+        *coll = coll0;
+        g_Camera = camera0;
+        M_JailWakeUpC(item, coll);
+        const int32_t diff =
+            (memcmp(&item1, item, sizeof(ITEM)) != 0 ? 1 : 0)
+            | (memcmp(&lara1, lara, sizeof(LARA_INFO)) != 0 ? 2 : 0)
+            | (memcmp(&coll1, coll, sizeof(COLL_INFO)) != 0 ? 4 : 0)
+            | (memcmp(&camera1, &g_Camera, sizeof(CAMERA_INFO)) != 0 ? 8 : 0);
+        if (diff != 0 && bad++ < 6) {
+            int32_t at = -1;
+            for (int32_t i = 0; at < 0 && i < (int32_t)sizeof(ITEM); i++) {
+                if (((const uint8_t *)&item1)[i] != ((const uint8_t *)item)[i]) {
+                    at = i;
+                }
+            }
+            LOG_WARNING(
+                "[jailwakeup-verify] MISMATCH %d goal %d/%d item byte %d room %d/%d",
+                (int)diff, item1.goal_anim_state, item->goal_anim_state,
+                (int)at, item1.room_num, item->room_num);
+        }
+        if (++runs % 50 == 0) {
+            LOG_WARNING(
+                "[jailwakeup-verify] %u runs, %u bad", (unsigned)runs,
+                (unsigned)bad);
+        }
+    }
+    #endif
+}
+#else
+    #define M_JailWakeUp M_JailWakeUpC
+#endif
 
 // clang-format off
 REGISTER_LARA_EXTRA(LS_EXTRA_BREATH,         M_Breath)
