@@ -134,8 +134,11 @@ if [ -n "${TRX_DC_TOUR:-}" ]; then
   echo "$TRX_DC_TOUR" > "$STAGE/TOUR.TXT"
 fi
 if [ -n "$START_LEVEL" ]; then
-  echo "$START_LEVEL" > "$STAGE/START.TXT"
-  echo "starts in level $START_LEVEL"
+  # TRX_DC_LOADS=n: then n saved games, the card's first two slots in turn,
+  # each some seconds into the last (dc_watchdog.c); 1 goes to the first slot
+  # and stays there.
+  echo "$START_LEVEL ${TRX_DC_LOADS:-}" > "$STAGE/START.TXT"
+  echo "starts in level $START_LEVEL${TRX_DC_LOADS:+, then $TRX_DC_LOADS saved games}"
 fi
 
 echo "== engine data"
@@ -188,7 +191,7 @@ if [ -n "${TRX_DC_ASMOFF:-}${TRX_DC_ASMOFF2:-}${TRX_DC_ASMOFF3:-}${TRX_DC_ASMOFF
   # Assembly routines left out (dc_mode.h, g_DC_AsmOff), a bit each. With only
   # the third mask given, the second keeps the game's own default (dc_main.c).
   DEF2=0
-  [ -n "${TRX_DC_ASMOFF3:-}${TRX_DC_ASMOFF4:-}${TRX_DC_ASMOFF5:-}${TRX_DC_ASMOFF6:-}" ] && DEF2=27302912
+  [ -n "${TRX_DC_ASMOFF3:-}${TRX_DC_ASMOFF4:-}${TRX_DC_ASMOFF5:-}${TRX_DC_ASMOFF6:-}" ] && DEF2=39936
   echo "${TRX_DC_ASMOFF:-0} ${TRX_DC_ASMOFF2:-$DEF2} ${TRX_DC_ASMOFF3:-0} ${TRX_DC_ASMOFF4:-0} ${TRX_DC_ASMOFF5:-0} ${TRX_DC_ASMOFF6:-0}" > "$STAGE/ASMOFF.TXT"
 fi
 if [ -n "${TRX_DC_SNOW:-}" ]; then
@@ -336,7 +339,8 @@ BUMP="$BUILD_DIR/textures-${MOD:-$GAME}.bump"
 VQ_TOOL="$BUILD_DIR/texvq.exe"
 BUMP_HEADER="$ROOT/src/platform/dreamcast/render/bump_page.h"
 if [ ! -f "$VQ_TOOL" ] || [ "$ROOT/tools/dreamcast/texvq.c" -nt "$VQ_TOOL" ] \
-  || [ "$BUMP_HEADER" -nt "$VQ_TOOL" ]; then
+  || [ "$BUMP_HEADER" -nt "$VQ_TOOL" ] \
+  || [ "$ROOT/src/platform/dreamcast/render/mip_owner.h" -nt "$VQ_TOOL" ]; then
   # SSE floats, as the Dreamcast's: x87's wider ones would round the relief
   # otherwise.
   gcc -O2 -fopenmp -msse2 -mfpmath=sse -o "$VQ_TOOL" \

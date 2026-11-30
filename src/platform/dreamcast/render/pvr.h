@@ -223,6 +223,8 @@ bool DC_PVR_HasMipmaps(int32_t page);
 // as they are first drawn so (unfiltered text drawn smaller than its texels
 // keeps its strokes).
 void DC_PVR_SetHalfPages(bool half);
+// Rooms' faces: their mipmaps a level sharper (D adjust 0.5).
+void DC_PVR_SetSharpMips(bool sharp);
 // Selects how the next polygons are drawn. page is a texture page index, or
 // DC_PVR_NO_TEXTURE for flat colour.
 void DC_PVR_SetState(DC_BLEND blend, int32_t page, bool depth_test);
@@ -244,6 +246,11 @@ void DC_PVR_CommitPoly(int32_t count);
 // how many bytes of how many polygons were written.
 uint8_t *DC_PVR_BeginRun(size_t *space, bool *header);
 void DC_PVR_EndRun(size_t bytes, int32_t polys, bool header);
+// For a run that changes page as it goes, putting each page's header itself:
+// the header of the state now set for every page (count of them; null for
+// none), and the run's end with the page it ended on.
+const void *DC_PVR_PageHeaders(int32_t *count);
+void DC_PVR_EndRunAt(size_t bytes, int32_t polys, bool header, int32_t last_page);
 float DC_PVR_GetScreenScale(void);
 // The scale of x: DC_PVR_GetScreenScale, times DC_PVR_WIDE_X in 16:9.
 float DC_PVR_GetScreenScaleX(void);

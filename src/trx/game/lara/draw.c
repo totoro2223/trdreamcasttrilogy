@@ -35,6 +35,103 @@
 
 #if defined(__DREAMCAST__)
 #include <platform/dreamcast/render/shadow.h>
+#include <trx/game/output/sources/objects.h>
+
+// Lara's body as one instance, as the rigged objects (a rig of her meshes as
+// they are now: OutputSource_Objects_BeginRigList), in every mode and state:
+// while she is drawn each of her body's meshes only keeps its matrices (and,
+// when a shadow is cast, gives its caster where it lies), and the rig goes
+// out at the end, as the instance stood at her first mesh (its light, its
+// water, its room). What is not her body (her equipment) is drawn as before.
+static struct {
+    bool on;
+    const OBJECT_MESH *meshes[LM_NUMBER_OF];
+    MATRIX bone_w[LM_NUMBER_OF];
+    MATRIX bone_v[LM_NUMBER_OF];
+    CLIP clip[LM_NUMBER_OF];
+    uint32_t got;
+    int32_t first;
+    MESH_INSTANCE snap;
+} m_LaraRig;
+
+static void M_LaraMeshOut(const OBJECT_MESH *const mesh, const CLIP clip)
+{
+    if (m_LaraRig.on) {
+        for (int32_t i = 0; i < LM_NUMBER_OF; i++) {
+            if (m_LaraRig.meshes[i] == mesh
+                && (m_LaraRig.got & (1u << i)) == 0) {
+                if (m_LaraRig.got == 0) {
+                    m_LaraRig.first = i;
+                    OutputSource_Objects_SnapRig(
+                        &m_LaraRig.snap, m_LaraRig.meshes, LM_NUMBER_OF);
+                }
+                if (DC_Shadow_IsCasting()) {
+                    OutputSource_Objects_CastMesh(mesh);
+                }
+                m_LaraRig.bone_w[i] = *g_WMatrixPtr;
+                m_LaraRig.bone_v[i] = *g_MatrixPtr;
+                m_LaraRig.clip[i] = clip;
+                m_LaraRig.got |= 1u << i;
+                return;
+            }
+        }
+    }
+    Output_DrawObjectMesh(mesh, clip);
+}
+
+static void M_LaraRigBegin(const ITEM *const item)
+{
+    m_LaraRig.on = false;
+    m_LaraRig.got = 0;
+    if (item != Lara_GetItem() || !g_Config.rendering.enable_lighting) {
+        return;
+    }
+    for (int32_t i = 0; i < LM_NUMBER_OF; i++) {
+        m_LaraRig.meshes[i] = Lara_Mesh_Get(i);
+    }
+    m_LaraRig.on =
+        OutputSource_Objects_CanRigList(m_LaraRig.meshes, LM_NUMBER_OF);
+}
+
+static void M_LaraRigEnd(void)
+{
+    if (!m_LaraRig.on) {
+        return;
+    }
+    m_LaraRig.on = false;
+    if (m_LaraRig.got == 0) {
+        return;
+    }
+    Matrix_Push();
+    *g_WMatrixPtr = m_LaraRig.bone_w[m_LaraRig.first];
+    *g_MatrixPtr = m_LaraRig.bone_v[m_LaraRig.first];
+    MESH_INSTANCE *const rig = OutputSource_Objects_BeginRigList(
+        m_LaraRig.meshes, LM_NUMBER_OF, &m_LaraRig.snap);
+    // No rig after all: her meshes cast already (above), not twice.
+    const bool casting = DC_Shadow_IsCasting();
+    if (rig == nullptr && casting) {
+        DC_Shadow_SetCasting(false);
+    }
+    for (int32_t i = 0; i < LM_NUMBER_OF; i++) {
+        if ((m_LaraRig.got & (1u << i)) == 0) {
+            continue;
+        }
+        if (rig != nullptr) {
+            OutputSource_Objects_RigBoneSet(rig, i, &m_LaraRig.bone_w[i]);
+        } else {
+            // No rig after all (its bones full): mesh by mesh, as they were.
+            *g_WMatrixPtr = m_LaraRig.bone_w[i];
+            *g_MatrixPtr = m_LaraRig.bone_v[i];
+            Output_DrawObjectMesh(m_LaraRig.meshes[i], m_LaraRig.clip[i]);
+        }
+    }
+    if (rig != nullptr) {
+        OutputSource_Objects_EndRig(rig);
+    } else if (casting) {
+        DC_Shadow_SetCasting(true);
+    }
+    Matrix_Pop();
+}
 #endif
 
 typedef enum {
@@ -453,7 +550,7 @@ static void M_DrawLaraMesh(
             (uint32_t)M_LMObserve,
             (uint32_t)M_LMPush,
             (uint32_t)Lara_Joints_StashMatrix,
-            (uint32_t)Output_DrawObjectMesh,
+            (uint32_t)M_LaraMeshOut,
             (uint32_t)Lara_Joints_Draw,
             (uint32_t)Output_Water_PopLaraMesh,
         };
@@ -525,7 +622,11 @@ static void M_DrawLaraMesh(
     if (mesh_interpolated) {
         Output_DrawObjectMesh_I(mesh, clip);
     } else {
+#if defined(__DREAMCAST__)
+        M_LaraMeshOut(mesh, clip);
+#else
         Output_DrawObjectMesh(mesh, clip);
+#endif
     }
     DC_PROBE_STOP(DC_PROBE_L_MESH, probe_mesh);
 #if defined(__DREAMCAST__)
@@ -890,6 +991,9 @@ static bool M_Draw(const ITEM *const item)
     g_PhdRight = Viewport_GetMaxX(VIEWPORT_GAME);
     g_PhdTop = Viewport_GetMinY(VIEWPORT_GAME);
     g_PhdBottom = Viewport_GetMaxY(VIEWPORT_GAME);
+#if defined(__DREAMCAST__)
+    M_LaraRigBegin(item);
+#endif
 
     LARA_INFO *const lara = Lara_GetLaraInfo();
     ANIM_FRAME *frames[2];
@@ -1194,6 +1298,9 @@ static bool M_Draw(const ITEM *const item)
     Matrix_Pop();
 
 finish:
+#if defined(__DREAMCAST__)
+    M_LaraRigEnd();
+#endif
     if (m_IsLara && lara->electric != 0) {
         Lara_Electricity_Draw(0, lara_item);
         Lara_Electricity_Draw(1, lara_item);

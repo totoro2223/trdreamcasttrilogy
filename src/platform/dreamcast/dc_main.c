@@ -343,12 +343,13 @@ static int M_RunGame(int argc, char *argv[])
     // dc_turn, dc_sphere_touch and dc_bounds_collide stay in C: on a real console
     // the box collision in assembly killed Lara's first frame (build 1327).
     // The rigs (2097152) and what rides on them, the bone fuse (8388608) and
-    // the pose cache (16777216), stay off: with them a real console restarts
-    // in TR1's first level (bisected on DC builds 1397-1401; the rest of
-    // 10/11's object changes passed).
+    // the pose cache (16777216), on again (30/11/2026): a real console
+    // restarted with them in TR1's first level (bisected on DC builds
+    // 1397-1401), not seen in strict Flycast with the MMU; their console test
+    // is pending (TRX_DC_ASMOFF2=27302912 turns them off).
     // 32768: no far or tiny object left out, nor a far enemy's small meshes
     // (the enemies' draw distance, as the game has it).
-    g_DC_AsmOff2 = 1024 | 2048 | 4096 | 32768 | 2097152 | 8388608 | 16777216;
+    g_DC_AsmOff2 = 1024 | 2048 | 4096 | 32768;
     FILE *const asm_off = M_Open("ASMOFF.TXT");
     if (asm_off != nullptr) {
         unsigned mask = 0;

@@ -734,7 +734,7 @@ static void M_StatsEndScene(void)
 #define P(i) ((unsigned)(m_Stats.probe_sum[i] / f / 100))
         snprintf(g_DC_ProbeScreen[0], DC_PROBE_SCREEN_WIDTH, "FPS %d  ROOMS %u", (int)m_FPS, (unsigned)(m_Stats.probe_sum[DC_PROBE_S_ROOMS] / f));
         snprintf(g_DC_ProbeScreen[1], DC_PROBE_SCREEN_WIDTH, "LOGIC %u STAGE %u", S(M_LOGIC), S(M_DRAW));
-        snprintf(g_DC_ProbeScreen[2], DC_PROBE_SCREEN_WIDTH, "PASS %u SUBMIT %u", S(M_PASS), S(M_SUBMIT));
+        snprintf(g_DC_ProbeScreen[2], DC_PROBE_SCREEN_WIDTH, "PASS %u SUB %u WAIT %u", S(M_PASS), S(M_SUBMIT), S(M_WAIT));
         snprintf(g_DC_ProbeScreen[3], DC_PROBE_SCREEN_WIDTH, "XFORM %u PVR %u", S(M_XFORM), S(M_RENDER));
         snprintf(g_DC_ProbeScreen[4], DC_PROBE_SCREEN_WIDTH, "EMIT %u BUMP %u", P(DC_PROBE_EMIT), P(DC_PROBE_BUMP));
         snprintf(g_DC_ProbeScreen[5], DC_PROBE_SCREEN_WIDTH, "ROOM %u STAT %u", P(DC_PROBE_S_ROOMGEO), P(DC_PROBE_S_STATICS));

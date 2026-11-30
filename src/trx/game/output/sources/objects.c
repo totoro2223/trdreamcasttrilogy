@@ -919,10 +919,10 @@ static void M_FindBoneIndices(OUTPUT_MESH *const rig)
     }
 }
 
-static OUTPUT_MESH *M_BuildRig(const OBJECT *const obj, const int32_t lod)
+static OUTPUT_MESH *M_BuildRigOf(
+    const int32_t *const mesh_idx, const int32_t n, const int32_t lod)
 {
     M_PRIV *const p = &m_Priv;
-    const int32_t n = obj->mesh_count;
     DC_LevelHeap_Enter();
     MESH_BUILDER *const builder = MeshBuilder_Create();
     uint16_t *const starts = Memory_Alloc(sizeof(uint16_t) * (n + 1));
@@ -934,13 +934,13 @@ static OUTPUT_MESH *M_BuildRig(const OBJECT *const obj, const int32_t lod)
     if (lod > 0) {
         int32_t total = 0;
         for (int32_t i = 0; i < n; i++) {
-            const OBJECT_MESH *const m = Object_GetMesh(obj->mesh_idx + i);
+            const OBJECT_MESH *const m = Object_GetMesh(mesh_idx[i]);
             total += m->tex_faces.count + m->flat_faces.count;
         }
         float *const areas = Memory_Alloc(sizeof(float) * (size_t)(total + 1));
         int32_t k = 0;
         for (int32_t i = 0; i < n; i++) {
-            const OBJECT_MESH *const m = Object_GetMesh(obj->mesh_idx + i);
+            const OBJECT_MESH *const m = Object_GetMesh(mesh_idx[i]);
             for (int32_t j = 0; j < m->tex_faces.count; j++) {
                 areas[k++] = M_FaceArea(m, &m->tex_faces.data[j]);
             }
@@ -958,11 +958,11 @@ static OUTPUT_MESH *M_BuildRig(const OBJECT *const obj, const int32_t lod)
 #endif
     for (int32_t i = 0; ok && i < n; i++) {
         starts[i] = (uint16_t)MeshBuilder_GetVertexCount(builder);
-        ok = M_AddMeshFaces(builder, obj->mesh_idx + i, lod, min_area)
+        ok = M_AddMeshFaces(builder, mesh_idx[i], lod, min_area)
             && MeshBuilder_GetVertexCount(builder) <= M_RIG_MAX_VERTICES;
         MeshBuilder_AdjustDepthFrom(
             builder, starts[i],
-            Object_GetMesh(obj->mesh_idx + i)->depth_adjustment);
+            Object_GetMesh(mesh_idx[i])->depth_adjustment);
     }
     OUTPUT_MESH *rig = ok ? MeshBuilder_Seal(builder) : nullptr;
     MeshBuilder_Destroy(builder);
@@ -975,7 +975,7 @@ static OUTPUT_MESH *M_BuildRig(const OBJECT *const obj, const int32_t lod)
         M_FindBoneIndices(rig);
         LOG_INFO(
             "[rig] mesh %d x%d lod %d: %d vertices, %d indices, by bone %d",
-            (int)obj->mesh_idx, (int)n, (int)lod, (int)rig->vertices->count,
+            (int)mesh_idx[0], (int)n, (int)lod, (int)rig->vertices->count,
             (int)rig->opaque_vertex_indices->count, rig->bone_idx != nullptr);
         MeshBatcher_AddMesh(p->batcher, rig);
         if (!DC_MeshBatcher_CanRig(p->batcher, rig)) {
@@ -986,6 +986,15 @@ static OUTPUT_MESH *M_BuildRig(const OBJECT *const obj, const int32_t lod)
     }
     DC_LevelHeap_Leave();
     return rig;
+}
+
+static OUTPUT_MESH *M_BuildRig(const OBJECT *const obj, const int32_t lod)
+{
+    int32_t list[M_RIG_MAX_BONES];
+    for (int32_t i = 0; i < obj->mesh_count && i < M_RIG_MAX_BONES; i++) {
+        list[i] = obj->mesh_idx + i;
+    }
+    return M_BuildRigOf(list, obj->mesh_count, lod);
 }
 
 static void M_FreeRig(M_RIG *const rig)
@@ -1000,7 +1009,19 @@ static void M_FreeRig(M_RIG *const rig)
 
 // Rigs dropped mid-level: this frame's instances and the kept segments of
 // the blended frames may still point at them, so they go with the level.
-static OUTPUT_MESH *m_RetiredRigs[M_MAX_RIGS];
+// Rigs of any meshes in any order (Lara's as they are now: her guns in her
+// hands swap some), found by the meshes; a null mesh one that cannot be.
+    #define M_MAX_LIST_RIGS 8
+typedef struct {
+    int32_t count;
+    int32_t mesh_idx[M_RIG_MAX_BONES];
+    const OBJECT_MESH *meshes[M_RIG_MAX_BONES];
+    OUTPUT_MESH *mesh;
+} M_LIST_RIG;
+static M_LIST_RIG m_ListRigs[M_MAX_LIST_RIGS];
+static int32_t m_ListRigCount = 0;
+static M_LIST_RIG *m_ListRigOpen = nullptr;
+static OUTPUT_MESH *m_RetiredRigs[M_MAX_RIGS + M_MAX_LIST_RIGS];
 static int32_t m_RetiredCount = 0;
 
 static void M_FreeRigs(void)
@@ -1010,6 +1031,14 @@ static void M_FreeRigs(void)
         M_FreeRig(&m_Rigs[i]);
     }
     m_RigCount = 0;
+    for (int32_t i = 0; i < m_ListRigCount; i++) {
+        if (m_ListRigs[i].mesh != nullptr) {
+            MeshBatcher_RemoveMesh(p->batcher, m_ListRigs[i].mesh);
+            Output_Mesh_Destroy(m_ListRigs[i].mesh);
+        }
+    }
+    m_ListRigCount = 0;
+    m_ListRigOpen = nullptr;
     for (int32_t i = 0; i < m_RetiredCount; i++) {
         MeshBatcher_RemoveMesh(p->batcher, m_RetiredRigs[i]);
         Output_Mesh_Destroy(m_RetiredRigs[i]);
@@ -1029,6 +1058,15 @@ static void M_DropRigsOf(const int32_t mesh_idx)
             // Each entry retires once at most, so the list cannot fill.
             m_RetiredRigs[m_RetiredCount++] = rig->mesh;
             rig->mesh = nullptr;
+        }
+    }
+    for (int32_t i = 0; i < m_ListRigCount; i++) {
+        M_LIST_RIG *const rig = &m_ListRigs[i];
+        for (int32_t b = 0; rig->mesh != nullptr && b < rig->count; b++) {
+            if (rig->mesh_idx[b] == mesh_idx) {
+                m_RetiredRigs[m_RetiredCount++] = rig->mesh;
+                rig->mesh = nullptr;
+            }
         }
     }
 }
@@ -1130,7 +1168,139 @@ void OutputSource_Objects_EndRig(MESH_INSTANCE *const rig)
 {
     M_PRIV *const p = &m_Priv;
     m_RigBonesAt = nullptr;
+    m_ListRigOpen = nullptr;
     DC_MeshBatcher_FinishObject(p->batcher, rig);
+}
+
+static M_LIST_RIG *M_GetListRig(
+    const OBJECT_MESH *const *const meshes, const int32_t count)
+{
+    M_PRIV *const p = &m_Priv;
+    if ((g_DC_AsmOff2 & 2097152) != 0 || p->meshes == nullptr || count < 2
+        || count > M_RIG_MAX_BONES) {
+        return nullptr;
+    }
+    M_LIST_RIG *found = nullptr;
+    for (int32_t i = 0; i < m_ListRigCount && found == nullptr; i++) {
+        M_LIST_RIG *const rig = &m_ListRigs[i];
+        if (rig->count == count
+            && memcmp(rig->meshes, meshes, sizeof(*meshes) * (size_t)count)
+                == 0) {
+            found = rig;
+        }
+    }
+    if (found == nullptr) {
+        if (m_ListRigCount >= M_MAX_LIST_RIGS) {
+            return nullptr;
+        }
+        found = &m_ListRigs[m_ListRigCount++];
+        found->count = count;
+        found->mesh = nullptr;
+        memcpy(found->meshes, meshes, sizeof(*meshes) * (size_t)count);
+        bool ok = true;
+        for (int32_t i = 0; i < count && ok; i++) {
+            found->mesh_idx[i] = Object_GetMeshIndex(meshes[i]);
+            ok = found->mesh_idx[i] >= 0
+                && !M_HasPolicy(found->mesh_idx[i], 1);
+        }
+        if (ok) {
+            found->mesh = M_BuildRigOf(found->mesh_idx, count, 0);
+        }
+    }
+    return found->mesh != nullptr ? found : nullptr;
+}
+
+bool OutputSource_Objects_CanRigList(
+    const OBJECT_MESH *const *const meshes, const int32_t count)
+{
+    return M_GetListRig(meshes, count) != nullptr;
+}
+
+void OutputSource_Objects_SnapRig(
+    MESH_INSTANCE *const snap, const OBJECT_MESH *const *const meshes,
+    const int32_t count)
+{
+    bool caustics = false;
+    for (int32_t i = 0; i < count; i++) {
+        caustics |= meshes[i]->enable_caustics;
+    }
+    M_FillInstance(snap, nullptr, -1, caustics);
+}
+
+void OutputSource_Objects_CastMesh(const OBJECT_MESH *const mesh)
+{
+    M_PRIV *const p = &m_Priv;
+    const int32_t mesh_idx = Object_GetMeshIndex(mesh);
+    M_EnsureBuilt(mesh);
+    if (p->meshes[mesh_idx].mesh_batch != nullptr) {
+        DC_MeshBatcher_AddCaster(
+            p->batcher, p->meshes[mesh_idx].mesh_batch, g_WMatrixPtr,
+            Output_GetCurrentRoom());
+    }
+}
+
+MESH_INSTANCE *OutputSource_Objects_BeginRigList(
+    const OBJECT_MESH *const *const meshes, const int32_t count,
+    const MESH_INSTANCE *const snap)
+{
+    M_PRIV *const p = &m_Priv;
+    M_LIST_RIG *const found = M_GetListRig(meshes, count);
+    if (found == nullptr) {
+        return nullptr;
+    }
+    int16_t first;
+    MATRIX *const bones =
+        DC_MeshBatcher_RigBones(p->batcher, count, &first);
+    if (bones == nullptr) {
+        return nullptr;
+    }
+    bool caustics = false;
+    for (int32_t i = 0; i < count; i++) {
+        bones[i] = *g_WMatrixPtr;
+        caustics |= meshes[i]->enable_caustics;
+    }
+    MESH_INSTANCE *const out = DC_MeshBatcher_BeginObject(p->batcher);
+    if (snap != nullptr) {
+        *out = *snap;
+        out->mesh = found->mesh;
+    } else {
+        M_FillInstance(out, found->mesh, -1, caustics);
+    }
+    out->rig_bones = (int16_t)count;
+    out->rig_first = first;
+    // Every bone left out till its mesh is drawn (a mesh hidden is not).
+    out->rig_skip = count >= 32 ? 0xFFFFFFFFu : (1u << count) - 1u;
+    m_RigBonesAt = bones;
+    m_ListRigOpen = found;
+    return out;
+}
+
+void OutputSource_Objects_RigBoneSet(
+    MESH_INSTANCE *const rig, const int32_t bone, const MATRIX *const m)
+{
+    if (rig == nullptr || m_RigBonesAt == nullptr || bone < 0
+        || bone >= rig->rig_bones) {
+        return;
+    }
+    m_RigBonesAt[bone] = *m;
+    rig->rig_skip &= ~(1u << bone);
+}
+
+bool OutputSource_Objects_RigMesh(
+    MESH_INSTANCE *const rig, const OBJECT_MESH *const mesh)
+{
+    const M_LIST_RIG *const list = m_ListRigOpen;
+    if (rig == nullptr || list == nullptr || m_RigBonesAt == nullptr) {
+        return false;
+    }
+    for (int32_t i = 0; i < list->count; i++) {
+        if (list->meshes[i] == mesh && (rig->rig_skip & (1u << i)) != 0) {
+            m_RigBonesAt[i] = *g_WMatrixPtr;
+            rig->rig_skip &= ~(1u << i);
+            return true;
+        }
+    }
+    return false;
 }
 #endif
 

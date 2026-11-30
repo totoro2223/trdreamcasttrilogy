@@ -34,6 +34,7 @@
 
 #define DC_BUMP_SIZE 256
 #include "../../src/platform/dreamcast/render/bump_page.h"
+#include "../../src/platform/dreamcast/render/mip_owner.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -64,6 +65,10 @@ typedef struct {
     uint16_t texels[PAGE_SIZE];
     uint8_t vq[VQ_BYTES];
     uint8_t mip[MIP_BYTES];
+    // Which texture each texel belongs to (mip_owner.h), from the first level
+    // that has the page; all 0 for pages with no textures known.
+    uint16_t owner[PAGE_SIZE];
+    int owned;
 } PAGE;
 
 static PAGE *m_Pages = NULL;
@@ -350,6 +355,35 @@ static uint32_t Hash(const void *const data, const size_t size)
     return h;
 }
 
+static int AddPage(const uint16_t *const texels, const uint32_t format);
+
+// The owners of the level's page (mip_owner.h), from its object textures.
+static void FillOwners(const int32_t page, uint16_t *const owner)
+{
+    memset(owner, 0, PAGE_SIZE * sizeof(uint16_t));
+    for (int32_t i = 0; i < m_Level.count; i++) {
+        const TEXTURE *const texture = &m_Level.textures[i];
+        if (texture->page == page) {
+            DC_Mip_Own(owner, (uint16_t)(i + 1), texture->u, texture->v,
+                       texture->corners);
+        }
+    }
+}
+
+// A page of a level, with its owners.
+static void AddLevelPage(const int32_t i, const uint16_t *const texels)
+{
+    const int at = AddPage(texels, 0);
+    static _Thread_local uint16_t owner[PAGE_SIZE];
+    FillOwners(i, owner);
+    // shortcut: a page alike in two levels keeps the first one's owners, as
+    // its relief does.
+    if (!m_Pages[at].owned) {
+        memcpy(m_Pages[at].owner, owner, sizeof(owner));
+        m_Pages[at].owned = 1;
+    }
+}
+
 static int AddPage(const uint16_t *const texels, const uint32_t format)
 {
     const uint32_t hash = Hash(texels, PAGE_SIZE * 2);
@@ -363,6 +397,8 @@ static int AddPage(const uint16_t *const texels, const uint32_t format)
     page->hash = hash;
     page->format = format;
     memcpy(page->texels, texels, PAGE_SIZE * 2);
+    memset(page->owner, 0, sizeof(page->owner));
+    page->owned = 0;
     return m_Count - 1;
 }
 
@@ -816,7 +852,7 @@ static void ReadLevel(
         return;
     }
     m_Level.count = 0;
-    if (m_BumpPath != NULL) {
+    {
         CURSOR c = { data, size, pages_16 + (size_t)count * PAGE_SIZE * 2 + 4,
                      0 };
         ReadRooms(&c, version);
@@ -850,7 +886,7 @@ static void ReadLevel(
     for (int32_t i = 0; i < count; i++) {
         uint16_t texels[PAGE_SIZE];
         memcpy(texels, data + pages_16 + (size_t)i * PAGE_SIZE * 2, sizeof(texels));
-        AddPage(texels, 0);
+        AddLevelPage(i, texels);
         AddBump(i, texels);
     }
 }
@@ -909,7 +945,7 @@ static void ReadLevelTR1(const uint8_t *const data, const size_t size)
                                       rgb[index][2], index == 0 ? 0 : 255 };
             texels[j] = ToARGB1555(rgba);
         }
-        AddPage(texels, 0);
+        AddLevelPage(i, texels);
         AddBump(i, texels);
     }
 }
@@ -1038,12 +1074,15 @@ static int CompareU64(const void *const a, const void *const b)
 // codebook (a block of the 2x2 level is one byte, the 1x1 level is that same
 // block). The PowerVR keeps their indices from the smallest up, each twiddled:
 // the 2x2 level at 1, 4x4 at 2, 8x8 at 6, 16x16 at 0x16, and so on.
-// Averaged across the whole page: a texture of the atlas bleeds into its
-// neighbours in the far levels.
+// Each texel of a level is made from one texture's texels only (mip_owner.h):
+// a far texture takes no colour from its neighbours on the page.
 static void Mipmaps(PAGE *const page, float (*const codes)[DIMS], const int code_count)
 {
     float(*cur)[4] = malloc(sizeof(float) * 4 * PAGE_SIZE);
     float(*next)[4] = malloc(sizeof(float) * 4 * PAGE_SIZE);
+    uint16_t *owner = malloc(sizeof(uint16_t) * PAGE_SIZE);
+    uint16_t *next_owner = malloc(sizeof(uint16_t) * PAGE_SIZE);
+    memcpy(owner, page->owner, sizeof(uint16_t) * PAGE_SIZE);
     for (int i = 0; i < PAGE_SIZE; i++) {
         Decode(page->texels[i], cur[i]);
     }
@@ -1052,6 +1091,7 @@ static void Mipmaps(PAGE *const page, float (*const codes)[DIMS], const int code
         const int half = size / 2;
         for (int y = 0; y < half; y++) {
             for (int x = 0; x < half; x++) {
+                const uint32_t mask = DC_Mip_Pick(next_owner, owner, size, x, y);
                 // The colour of a see-through texel is whatever the artist left
                 // (black): only the solid ones give theirs to the average.
                 const float *const t[4] = {
@@ -1060,21 +1100,28 @@ static void Mipmaps(PAGE *const page, float (*const codes)[DIMS], const int code
                     cur[(2 * y + 1) * size + 2 * x],
                     cur[(2 * y + 1) * size + 2 * x + 1],
                 };
+                float in = 0.0f;
                 float solid = 0.0f;
+                float alpha = 0.0f;
                 for (int c = 0; c < 4; c++) {
-                    solid += t[c][3] > 0.0f ? 1.0f : 0.0f;
+                    if ((mask >> c) & 1) {
+                        in += 1.0f;
+                        solid += t[c][3] > 0.0f ? 1.0f : 0.0f;
+                        alpha += t[c][3];
+                    }
                 }
                 for (int k = 0; k < 3; k++) {
                     float sum = 0.0f;
                     for (int c = 0; c < 4; c++) {
-                        sum += (solid > 0.0f ? (t[c][3] > 0.0f ? 1.0f : 0.0f)
-                                             : 1.0f)
-                            * t[c][k];
+                        if ((mask >> c) & 1) {
+                            sum += (solid > 0.0f ? (t[c][3] > 0.0f ? 1.0f : 0.0f)
+                                                 : 1.0f)
+                                * t[c][k];
+                        }
                     }
-                    next[y * half + x][k] = sum / (solid > 0.0f ? solid : 4.0f);
+                    next[y * half + x][k] = sum / (solid > 0.0f ? solid : in);
                 }
-                next[y * half + x][3] =
-                    (t[0][3] + t[1][3] + t[2][3] + t[3][3]) * 0.25f;
+                next[y * half + x][3] = alpha / in;
             }
         }
         // next is a level of half x half texels, in blocks of 2x2.
@@ -1099,10 +1146,15 @@ static void Mipmaps(PAGE *const page, float (*const codes)[DIMS], const int code
         float(*const swap)[4] = cur;
         cur = next;
         next = swap;
+        uint16_t *const swap_owner = owner;
+        owner = next_owner;
+        next_owner = swap_owner;
     }
     page->mip[0] = page->mip[1];
     free(cur);
     free(next);
+    free(owner);
+    free(next_owner);
 }
 
 static void Compress(PAGE *const page)

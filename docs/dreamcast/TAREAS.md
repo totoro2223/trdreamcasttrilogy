@@ -40,7 +40,7 @@ FALLIDO (PROBADO); G3 y G4 sin empezar.
 **VRAM libre** (bytecode de Lua a VRAM, mipmaps del mundo, mapa de sombra
 suave de 128): plan V1–V3 en
 [PLAN_VRAM_LUA_MIPMAPS_SOMBRA.md](PLAN_VRAM_LUA_MIPMAPS_SOMBRA.md).
-V1 (Lua en VRAM) OK en Flycast, sin uso en la build por defecto (sin Lua). V3: a 128 faltan caras de las salas (ver PROBADO); hoy 96 en Soft (high) y 64 en Soft (`5c6e7f989`), sin ver. V2 (mipmaps): hechos, todas las páginas y encendidos por defecto (25/11/2026, ver PROBADO); falta verlos en pantalla y en consola. Borrar esta nota cuando se resuelvan.
+V1 (Lua en VRAM) OK en Flycast, sin uso en la build por defecto (sin Lua). V3: a 128 faltan caras de las salas (ver PROBADO); hoy 96 en Soft (high) y 64 en Soft (`5c6e7f989`), sin ver. V2 (mipmaps): hechos, encendidos por defecto; el 29/11/2026, niveles por textura y UV metidas según el nivel contra costuras y borde negro (ver PROBADO); falta verlo en pantalla y en consola. Borrar esta nota cuando se resuelvan.
 
 **REA TR1, TR2 y TR3** (04/11/2026): análisis de los exe originales hecho;
 cifras en [INFORME_REA_TR123.md](INFORME_REA_TR123.md) (plan de partida:

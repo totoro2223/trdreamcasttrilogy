@@ -86,4 +86,22 @@ MESH_INSTANCE *OutputSource_Objects_BeginRig(const OBJECT *obj, int32_t lod);
 void OutputSource_Objects_RigBone(
     MESH_INSTANCE *rig, int32_t joint, bool interpolated, bool skip);
 void OutputSource_Objects_EndRig(MESH_INSTANCE *rig);
+// A rig of these meshes in this order (each its bone), made once (Lara's as
+// she is now); null when it cannot be. Each mesh drawn while it is open is
+// taken by its bone (OutputSource_Objects_RigMesh: false for one not in it,
+// or drawn twice); a bone whose mesh is not drawn is left out.
+// snap: the instance as it stood (OutputSource_Objects_SnapRig, taken where
+// its first mesh was drawn: its light, water and room), or null for now.
+MESH_INSTANCE *OutputSource_Objects_BeginRigList(
+    const OBJECT_MESH *const *meshes, int32_t count, const MESH_INSTANCE *snap);
+void OutputSource_Objects_SnapRig(
+    MESH_INSTANCE *snap, const OBJECT_MESH *const *meshes, int32_t count);
+// The shadow caster of a mesh, where it is now (a rig casts none as a whole).
+void OutputSource_Objects_CastMesh(const OBJECT_MESH *mesh);
+bool OutputSource_Objects_RigMesh(MESH_INSTANCE *rig, const OBJECT_MESH *mesh);
+// Whether that rig can be (made now if need be), and a bone's matrix given
+// (the bone then drawn).
+bool OutputSource_Objects_CanRigList(const OBJECT_MESH *const *meshes, int32_t count);
+void OutputSource_Objects_RigBoneSet(
+    MESH_INSTANCE *rig, int32_t bone, const MATRIX *m);
 #endif

@@ -78,6 +78,10 @@ extern uint32_t g_DC_AsmOff2;
 // camera are neither transformed nor drawn. Cells of this size, doubled until
 // a room has no more chunks than this; rooms with fewer vertices stay whole.
 #define M_CHUNK_CELL 4096
+// Native 60's (its rooms in batches of at most M_NAT_MAX vertices, each with
+// its own cost): fewer, larger chunks. TR1's Cistern, 30/11/2026: the pass
+// 12.7 -> 11.9 ms; Vilcabamba's benchmark the same with 4096, 8192 or 16384.
+#define M_CHUNK_CELL_NATIVE 16384
 // (128 made the cell double in the big rooms: 4096 or 8192 units a chunk.)
 #define M_MAX_CHUNKS 256
 #define M_CHUNK_MIN_VERTICES 256
@@ -153,6 +157,20 @@ typedef struct {
     float radius;
     float axis[3];
     float cutoff;
+    // Its faces by the way they turn (M_FaceDir, as the chunk sorted them):
+    // up to six runs, each its first face (from start) and length in indices,
+    // its way, and, where every face of it lies square to that axis (a floor,
+    // a wall), the nearest of their planes along it (dmin, whole units as the
+    // rooms' vertices lie; INT16_MIN else, which no eye lies behind). A
+    // run whose planes the eye lies behind is turned away whole: not emitted,
+    // and the batch not even transformed when that is so of every run.
+    int8_t way_count;
+    struct {
+        uint16_t start;
+        uint16_t count;
+        int16_t dmin;
+        int8_t dir;
+    } ways[6];
 } M_NAT_BATCH;
 
 // A range of opaque_vertex_indices that goes out for the instance just
@@ -717,6 +735,9 @@ typedef struct MESH_BATCHER {
     // vertex (null when no native batch is going out).
     const uint16_t *nat_map;
     bool nat_fog;
+    // M_EmitIndices's own copy of the page (the run may change it: see
+    // M_EMIT_RUN's run_headers).
+    int32_t *emit_page_at;
 } __attribute__((aligned(8))) MESH_BATCHER;
 
 // What a pass needs that holds for every instance in it.
@@ -1419,6 +1440,23 @@ static void M_PrepareRoomLights(
     if (lights == nullptr) {
         return;
     }
+    // The flicker: its sines once a frame and mode, not once a room.
+    static int32_t s_mode = INT32_MIN;
+    static float s_time = -1.0f;
+    static float s_flicker = 0.0f;
+    if (lights->room_light_mode != s_mode || m_Frame.time_in_game != s_time) {
+        s_mode = lights->room_light_mode;
+        s_time = m_Frame.time_in_game;
+        s_flicker =
+            M_FlickerIndex(lights->room_light_mode, m_Frame.time_in_game)
+            * 512.0f / 31.0f;
+    }
+    // No dynamic light in the frame: none to look for (most frames).
+    if (lights->num_lights <= 0) {
+        out->num_rgb = 0;
+        out->flicker = s_flicker;
+        return;
+    }
     // The instance's bounding sphere in the world: a light that does not
     // reach it lights none of its vertices, and is left out.
     float center[3];
@@ -1467,9 +1505,7 @@ static void M_PrepareRoomLights(
         dc_room_lights(&c);
 #endif
     }
-    const int32_t index =
-        M_FlickerIndex(lights->room_light_mode, m_Frame.time_in_game);
-    out->flicker = index * 512.0f / 31.0f;
+    out->flicker = s_flicker;
 }
 
 // The object's or own light of TR1-3 from the instance's light info, as
@@ -5750,6 +5786,8 @@ static uint32_t m_NatNoKey[3] = {};
 static uint32_t m_NatRooms[3] = {};
 // Native time per 600 frames: transform (with the fog), emission.
 static uint32_t m_NatUs[2] = {};
+// Triangles of runs turned away whole and not emitted (M_NAT_BATCH's ways).
+static uint32_t m_NatWaysAway = 0;
 #if defined(TRX_DC_WATCHDOG)
 static int32_t m_NatCheckFrames = 120;
 static uint32_t m_NatCheckN = 0;
@@ -5812,6 +5850,9 @@ void DC_Batcher_SetNative(bool on)
         LOG_INFO("[native] chunked rooms: %u native, %u not baked, %u other",
                  (unsigned)m_NatRooms[0], (unsigned)m_NatRooms[1],
                  (unsigned)m_NatRooms[2]);
+        LOG_INFO("[native] runs turned away: %u triangles in 600 frames",
+                 (unsigned)m_NatWaysAway);
+        m_NatWaysAway = 0;
         LOG_INFO("[native] per frame: transform %u us, emission %u us",
                  (unsigned)(m_NatUs[0] / 600), (unsigned)(m_NatUs[1] / 600));
         LOG_INFO("[pass] per frame: rooms %u us, objects %u us, staged "
@@ -6058,9 +6099,55 @@ static bool M_ChunkLit(
     return false;
 }
 
+// TR1 and TR2 under water: a batch placed with its colours baked with no
+// caustics (M_NatKey leaves them out), each lit vertex's colour made again
+// with this frame's, as M_XformRoom lights it (a dynamic light gives no key:
+// none here). The PSX's way with its rooms' water shimmer, a pass over the
+// colours alone.
+static void M_NatCaustic(
+    const M_BINDING *const bind, const MESH_INSTANCE *const inst,
+    const M_INSTANCE_LIGHT *const il, const OUTPUT_MESH_VERTEX *const vs,
+    const int32_t count, M_XVERT *const buf)
+{
+    const int32_t *const tab = M_CausticTable(il);
+    if (tab == nullptr) {
+        return;
+    }
+    const int32_t min_shade = M_ShadeLow();
+    const int32_t flicker = (int32_t)il->flicker;
+    const uint32_t ta = M_TintK(inst->tint.a);
+    const uint32_t tr = M_TintK(inst->tint.r);
+    const uint32_t tg = M_TintK(inst->tint.g);
+    const uint32_t tb = M_TintK(inst->tint.b);
+    const bool white =
+        bind->white && ta == 256 && tr == 256 && tg == 256 && tb == 256;
+    for (int32_t v = 0; v < count; v++) {
+        const OUTPUT_MESH_VERTEX *const vertex = &vs[v];
+        const uint16_t flags = vertex->flags;
+        if ((flags & VERT_NO_LIGHTING) != 0) {
+            continue;
+        }
+        int32_t sh = vertex->shade;
+        if ((flags & VERT_USE_DYNAMIC_LIGHT) != 0 && flicker != 0) {
+            sh += ((vertex->light_table_idx & 31) - 16) * flicker;
+        }
+        const uint32_t h = ((uint32_t)(int32_t)vertex->pos.x * 73856093u)
+            ^ ((uint32_t)(int32_t)vertex->pos.y * 19349663u)
+            ^ ((uint32_t)(int32_t)vertex->pos.z * 83492791u);
+        sh += tab[(h >> 11) & (M_CAUSTIC_SIZE - 1)];
+        const uint32_t k = M_ShadeK(sh, min_shade);
+        buf[v].argb = white ? m_WhiteARGB[k]
+                            : M_Colour(
+                                  vertex->color, ta, k * tr >> 8, k * tg >> 8,
+                                  k * tb >> 8);
+    }
+}
+
 // The light a room instance's colours come out of, as one number (never 0),
 // or 0 when they depend on more than it (a dynamic light, the water's
-// movement, the caustics, fog per vertex), and the batches are lit afresh.
+// movement, fog per vertex), and the batches are lit afresh. The caustics
+// do not count: the batches keep their colours without them, and
+// M_NatCaustic puts them on each frame.
 static uint32_t M_NatKey(
     const MESH_INSTANCE *const inst, const M_INSTANCE_LIGHT *const il,
     const M_XFORM *const c)
@@ -6070,7 +6157,7 @@ static uint32_t M_NatKey(
     m_NatNoKey[0] += il->num_lights > 0 || (il->tr3 && il->num_rgb > 0);
     m_NatNoKey[2] += c->fog || il->caustics || !m_Frame.lighting;
     if (!m_Frame.lighting || c->fog || c->ortho || il->num_lights > 0
-        || (il->tr3 && il->num_rgb > 0) || il->caustics) {
+        || (il->tr3 && il->num_rgb > 0)) {
         return 0;
     }
     const uint32_t parts[] = {
@@ -6084,6 +6171,30 @@ static uint32_t M_NatKey(
         h = (h ^ parts[i]) * 16777619u;
     }
     return h | 1u;
+}
+
+// M_NatKey once an instance and pass (a room's chunks and its loose corners
+// each asked it).
+static uint32_t m_PassSerial = 0;
+static struct {
+    const MESH_INSTANCE *inst;
+    uint32_t serial;
+    uint32_t key;
+    float cam[3];
+    bool has_cam;
+} m_NatInst = {};
+
+static uint32_t M_NatKeyOnce(
+    const MESH_INSTANCE *const inst, const M_INSTANCE_LIGHT *const il,
+    const M_XFORM *const c)
+{
+    if (m_NatInst.inst != inst || m_NatInst.serial != m_PassSerial) {
+        m_NatInst.inst = inst;
+        m_NatInst.serial = m_PassSerial;
+        m_NatInst.key = M_NatKey(inst, il, c);
+        m_NatInst.has_cam = false;
+    }
+    return m_NatInst.key;
 }
 
 // Per vertex of a batch its place in the water's table, as xform_sh4.S
@@ -6239,7 +6350,7 @@ static bool M_DrawNative(
     // The light the room's colours depend on, when nothing in it moves from
     // vertex to vertex by the frame (no dynamic light, water, caustics or
     // fog per vertex): the batches baked in it copy their colours.
-    const uint32_t key = M_NatKey(inst, il, c);
+    const uint32_t key = M_NatKeyOnce(inst, il, c);
     M_BINDING *const mbind = (M_BINDING *)bind;
     // The water as the PSX does it: a batch's baked colours, and its water
     // vertices' colours plus this frame's value of their lane (M_NatWater).
@@ -6252,15 +6363,17 @@ static bool M_DrawNative(
     // The eye in the room's space (the model-view's rotation and scale
     // undone), for the batches' cones.
     const float(*const mv)[4] = (const float(*)[4])batcher->mv;
-    float cam[3];
-    {
+    // (Once an instance and pass: M_NatKeyOnce just started it.)
+    if (!m_NatInst.has_cam) {
         const float inv_sq = 1.0f / (scale * scale);
         for (int32_t k = 0; k < 3; k++) {
-            cam[k] = -(mv[k][0] * mv[3][0] + mv[k][1] * mv[3][1]
-                       + mv[k][2] * mv[3][2])
+            m_NatInst.cam[k] = -(mv[k][0] * mv[3][0] + mv[k][1] * mv[3][1]
+                                 + mv[k][2] * mv[3][2])
                 * inv_sq;
         }
+        m_NatInst.has_cam = true;
     }
+    const float *const cam = m_NatInst.cam;
     int32_t page = INT32_MIN;
     int32_t run = -1;
     for (int32_t b = 0; b < chunk->nat_count; b++) {
@@ -6279,8 +6392,18 @@ static bool M_DrawNative(
                 continue;
             }
         }
-        bool cone_away = false;
-        if (nb->cutoff <= 1.0f) {
+        // The runs of faces of one way that turn from the eye whole: the eye
+        // behind the nearest of their planes (M_NAT_CONE_SIGN is +1: a face
+        // turns away where the eye lies no further along its normal than it).
+        uint32_t away = 0;
+        for (int32_t w = 0; w < nb->way_count; w++) {
+            const int32_t dir = nb->ways[w].dir;
+            const float along = (dir & 1) ? -cam[dir / 2] : cam[dir / 2];
+            away |= (along <= (float)nb->ways[w].dmin ? 1u : 0u) << w;
+        }
+        bool cone_away =
+            nb->way_count > 0 && away == (1u << nb->way_count) - 1;
+        if (!cone_away && nb->cutoff <= 1.0f) {
             const float v[3] = { nb->center[0] - cam[0], nb->center[1] - cam[1],
                                  nb->center[2] - cam[2] };
             const float dist = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
@@ -6320,13 +6443,26 @@ static bool M_DrawNative(
             if (watery) {
                 M_NatWater(bind, inst, il, nb, buf);
             }
+            if (il->caustics) {
+                M_NatCaustic(
+                    bind, inst, il, nverts + nb->vstart, nb->vcount, buf);
+            }
             m_NatBaked++;
         } else {
             m_FullWhy[nb->bill ? 0 : 1]++;
+            // Baked without the caustics (put on after, each frame).
+            M_INSTANCE_LIGHT il_flat;
+            const M_INSTANCE_LIGHT *il_bake = il;
+            if (bakes && il->caustics) {
+                il_flat = *il;
+                il_flat.caustics = false;
+                il_bake = &il_flat;
+            }
             DC_PROBE(
                 DC_PROBE_XT_ROOM,
                 xformed = M_XformRoom(
-                    batcher, bind, inst, il, c, nullptr, 0, scale, nb, buf));
+                    batcher, bind, inst, il_bake, c, nullptr, 0, scale, nb,
+                    buf));
             m_RoomPartUs[2] += M_PT_NOW() ? M_PT_NOW() - t0 : 0;
             if (xformed && bakes) {
                 // Baked now for the frames to come.
@@ -6336,6 +6472,10 @@ static bool M_DrawNative(
                 mb->key = key;
                 if (watery && !mb->wready) {
                     M_NatWaterPlaces(mbind, il, mb);
+                }
+                if (il->caustics) {
+                    M_NatCaustic(
+                        bind, inst, il, nverts + nb->vstart, nb->vcount, buf);
                 }
             }
         }
@@ -6373,14 +6513,53 @@ static bool M_DrawNative(
         batcher->nat_map = bind->nat_map;
         batcher->nat_fog = fog;
         batcher->oargb_used = fog;
-        DC_PROBE(
-            DC_PROBE_EMIT,
-            M_EmitIndices(
-                batcher, bind, opaque + nb->start, nb->count,
-                faded          ? DC_BLEND_ALPHA
-                    : run == 0 ? DC_BLEND_OPAQUE
-                               : DC_BLEND_PUNCH,
-                &page));
+        const DC_BLEND nat_blend = faded ? DC_BLEND_ALPHA
+            : run == 0                   ? DC_BLEND_OPAQUE
+                                         : DC_BLEND_PUNCH;
+        if (away == 0) {
+            DC_PROBE(
+                DC_PROBE_EMIT,
+                M_EmitIndices(
+                    batcher, bind, opaque + nb->start, nb->count, nat_blend,
+                    &page));
+        } else {
+            // The runs not turned away, those next to each other at once.
+            for (int32_t w = 0; w < nb->way_count;) {
+                const bool skip = ((away >> w) & 1) != 0;
+                int32_t last = w;
+                while (last + 1 < nb->way_count
+                       && (((away >> (last + 1)) & 1) != 0) == skip) {
+                    last++;
+                }
+                const int32_t from = nb->ways[w].start;
+                const int32_t upto = nb->ways[last].start + nb->ways[last].count;
+#if defined(TRX_DC_WATCHDOG)
+                // While the batches are checked, the runs left out are drawn
+                // still, and must come out empty.
+                const bool check_run = skip && m_NatCheckFrames > 0;
+                const int32_t before = DC_PVR_GetSubmittedCount();
+#else
+                const bool check_run = false;
+#endif
+                if (!skip || check_run) {
+                    DC_PROBE(
+                        DC_PROBE_EMIT,
+                        M_EmitIndices(
+                            batcher, bind, opaque + nb->start + from,
+                            upto - from, nat_blend, &page));
+                }
+#if defined(TRX_DC_WATCHDOG)
+                if (check_run) {
+                    m_NatConeN++;
+                    m_NatConeBad += DC_PVR_GetSubmittedCount() > before ? 1 : 0;
+                }
+#endif
+                if (skip) {
+                    m_NatWaysAway += (uint32_t)(upto - from) / 3;
+                }
+                w = last + 1;
+            }
+        }
         m_NatUs[1] += (uint32_t)(timer_us_gettime64() - t1);
         batcher->nat_map = nullptr;
 #if defined(TRX_DC_WATCHDOG)
@@ -6414,7 +6593,7 @@ static bool M_NatAlways(
     if (nb->vcount == 0 || nb->bill || range[1] == 0) {
         return false;
     }
-    const uint32_t key = M_NatKey(inst, il, c);
+    const uint32_t key = M_NatKeyOnce(inst, il, c);
     if (key == 0) {
         return false;
     }
@@ -6449,9 +6628,20 @@ static bool M_NatAlways(
         if (watery) {
             M_NatWater(bind, inst, il, nb, buf);
         }
+        if (il->caustics) {
+            M_NatCaustic(bind, inst, il, place.vertices, nb->vcount, buf);
+        }
     } else {
+        // Baked without the caustics (put on after, each frame).
+        M_INSTANCE_LIGHT il_flat;
+        const M_INSTANCE_LIGHT *il_bake = il;
+        if (il->caustics) {
+            il_flat = *il;
+            il_flat.caustics = false;
+            il_bake = &il_flat;
+        }
         if (!M_XformRoom(
-                batcher, bind, inst, il, c, nullptr, 0, scale, nb, buf)) {
+                batcher, bind, inst, il_bake, c, nullptr, 0, scale, nb, buf)) {
             return false;
         }
         for (int32_t v = 0; v < nb->vcount; v++) {
@@ -6460,6 +6650,13 @@ static bool M_NatAlways(
         nb->key = key;
         if (watery && !nb->wready) {
             M_NatWaterPlaces((M_BINDING *)bind, il, nb);
+        }
+        if (il->caustics) {
+            M_NatCaustic(
+                bind, inst, il,
+                (const OUTPUT_MESH_VERTEX *)Vector_GetData(bind->mesh->vertices)
+                    + nb->vstart,
+                nb->vcount, buf);
         }
     }
     M_XVERT *const xv = batcher->xverts;
@@ -7028,7 +7225,22 @@ static bool M_TransformRig(
     g_DC_BatcherFrameInstances++;
     m_RigDraws++;
     M_WholeRanges(batcher, bind->mesh);
-    batcher->cel = false;
+    // Lara's cel shading, as M_TransformInstance has it, each bone's scale
+    // from its own light (below).
+    batcher->cel = m_Frame.cel && m_Frame.lighting && m_Frame.lara_instance
+        && bind->needs_object_light && eye_sq < M_CEL_RANGE * M_CEL_RANGE;
+    if (batcher->cel && bind->normal_len == 0.0f) {
+        const OUTPUT_MESH_VERTEX *const vs = Vector_GetData(bind->mesh->vertices);
+        float len_sq = 0.0f;
+        for (int32_t i = 0; i < bind->vertex_count; i++) {
+            const float x = M_Corner(bind, vs, i)->normal.x;
+            const float y = M_Corner(bind, vs, i)->normal.y;
+            const float z = M_Corner(bind, vs, i)->normal.z;
+            len_sq = MAX(len_sq, x * x + y * y + z * z);
+        }
+        bind->normal_len = len_sq > 0.0f ? sqrtf(len_sq) : -1.0f;
+    }
+    batcher->cel = batcher->cel && bind->normal_len > 0.0f;
     batcher->cel_dark = false;
     batcher->face_light_count = 0;
     batcher->env = false;
@@ -7063,7 +7275,7 @@ static bool M_TransformRig(
     // object with nothing drawn before or after them by another path.
     const uint16_t *const fuse_idx = bind->mesh->bone_idx;
     const bool fuse = fuse_idx != nullptr && (g_DC_AsmOff2 & 8388608) == 0
-        && m_DrawPass == SCENE_PASS_OPAQUE && m_DrawCaster < 0
+        && !batcher->cel && m_DrawPass == SCENE_PASS_OPAQUE && m_DrawCaster < 0
         && !m_Soft.active && black_fog && inst->tint.a >= 1.0f;
     const OUTPUT_MESH_INDEX *const fuse_faces =
         fuse ? Vector_GetData(bind->mesh->opaque_vertex_indices) : nullptr;
@@ -7173,11 +7385,19 @@ static bool M_TransformRig(
             lit = true;
         }
         mat_load(&bmv);
+        float bone_cel = 0.0f;
+        if (batcher->cel) {
+            const float reach = sqrtf(
+                                    il.l[0] * il.l[0] + il.l[1] * il.l[1]
+                                    + il.l[2] * il.l[2])
+                * bind->normal_len;
+            bone_cel = reach > 0.0f ? 1.0f / reach : 0.0f;
+        }
         if (kept != nullptr) {
             M_ObjPlace(batcher, bind, kept, start, count, c);
         } else {
             M_XformObject(
-                batcher, bind, obj_inst, &il, c, bmv, 0.0f, start, count);
+                batcher, bind, obj_inst, &il, c, bmv, bone_cel, start, count);
         }
         if (fuse) {
             const int32_t nb = inst->rig_bones + 1;
@@ -7920,12 +8140,21 @@ M_HOT void M_ClipEdge(
 // Half a texel of a texture page, in page coordinates.
 #define M_HALF_TEXEL (0.5f / TEXTURE_PAGE_WIDTH)
 
-// How far a corner moves towards its face's middle, d away.
-M_HOT float M_Inset(const float d)
+// How far a corner moves towards its face's middle, d away: half a texel. On
+// a page with mipmaps, half a texel of the level the chip reads, which far
+// off is several of the page's: up to two of them (a face 8 page texels
+// across, shown 2 pixels wide), and no more than a quarter of the way in, so
+// that a small texture loses little of its edge up close.
+M_HOT float M_Inset(const float d, const bool mip)
 {
-    return d > M_HALF_TEXEL ? M_HALF_TEXEL
-        : d < -M_HALF_TEXEL ? -M_HALF_TEXEL
-                            : d * 0.5f;
+    float limit = M_HALF_TEXEL;
+    if (mip) {
+        const float quarter = fabsf(d) * 0.25f;
+        limit = quarter > 4.0f * M_HALF_TEXEL ? 4.0f * M_HALF_TEXEL
+            : quarter > M_HALF_TEXEL           ? quarter
+                                               : M_HALF_TEXEL;
+    }
+    return d > limit ? limit : d < -limit ? -limit : d * 0.5f;
 }
 
 // Reads a face's texture coordinates (pulled towards their middle already,
@@ -8126,6 +8355,10 @@ static void M_EmitFront(
     }
 }
 
+static int32_t M_EmitNear(
+    MESH_BATCHER *batcher, const M_BINDING *bind, const OUTPUT_MESH_INDEX idx[3],
+    pvr_vertex_t *into);
+
 static void M_EmitTriangle(
     MESH_BATCHER *const batcher, const M_BINDING *const bind,
     const uint32_t i0, const uint32_t i1, const uint32_t i2)
@@ -8145,6 +8378,21 @@ static void M_EmitTriangle(
         M_EmitFront(batcher, bind, idx);
         return;
     }
+    M_EmitNear(batcher, bind, idx, nullptr);
+}
+
+// A triangle across the near plane, cut to the part before it (three or four
+// corners, as a strip), into `into` when given (an emit run's own place:
+// emit_sh4.S, no cel copies nor face lights there) or into the list. Returns
+// the corners written, 0 for none (turned away or nothing in front).
+static int32_t M_EmitNear(
+    MESH_BATCHER *const batcher, const M_BINDING *const bind,
+    const OUTPUT_MESH_INDEX idx[3], pvr_vertex_t *const into)
+{
+    const M_XVERT *const xv = batcher->xverts;
+    const uint32_t i0 = idx[0];
+    const uint32_t i1 = idx[1];
+    const uint32_t i2 = idx[2];
     // The same turn as M_IsBackFacing for a face across the near plane,
     // told in eye space: its winding on the screen has the sign of
     // proj_x * proj_y * a . (b x c) wherever it lies in front (the part that
@@ -8163,17 +8411,17 @@ static void M_EmitTriangle(
         const float turn = n[0] * a->x + n[1] * a->y + n[2] * a->z;
         if (m_Frame.proj_x * m_Frame.proj_y * turn >= 0.0f) {
             g_DC_ProbeUs[DC_PROBE_E_BACK]++; // TEMP
-            return;
+            return 0;
         }
     }
 
     const uint32_t *const sargb = batcher->sargb;
-    const uint32_t away = batcher->face_light_count > 0 && batcher->cel_emit
-            && m_Frame.emit == M_EMIT_PLAIN
+    const uint32_t away = into == nullptr && batcher->face_light_count > 0
+            && batcher->cel_emit && m_Frame.emit == M_EMIT_PLAIN
         ? M_FaceTurnedAway(batcher, &xv[i0], &xv[i1], &xv[i2])
         : 0;
     const bool dark = away > 0;
-    const bool cel = batcher->cel_emit && !dark
+    const bool cel = into == nullptr && batcher->cel_emit && !dark
         && M_CelKeeps(
             batcher, sargb[i0] | sargb[i1] | sargb[i2],
             sargb[i0] & sargb[i1] & sargb[i2]);
@@ -8212,11 +8460,12 @@ static void M_EmitTriangle(
         }
     }
     if (count < 3) {
-        return;
+        return 0;
     }
-    pvr_vertex_t *const out = DC_PVR_ReservePoly(count);
+    pvr_vertex_t *const out =
+        into != nullptr ? into : DC_PVR_ReservePoly(count);
     if (out == nullptr) {
-        return;
+        return 0;
     }
     // A fan 0-1-2-3 as a strip: 1, 0, 2, 3.
     static const int32_t order[2][4] = { { 0, 1, 2, 3 }, { 1, 0, 2, 3 } };
@@ -8231,10 +8480,14 @@ static void M_EmitTriangle(
             &out[k]);
         cel_argb[k] = p->sargb;
     }
+    if (into != nullptr) {
+        return count;
+    }
     DC_PVR_CommitPoly(count);
     if (cel) {
         M_KeepCel(batcher, out, count, cel_argb);
     }
+    return count;
 }
 
 // Whether two triangles are the halves of a quad as M_PairQuads lays them
@@ -8388,11 +8641,26 @@ typedef struct {
     const float *face_lights;
     int32_t face_light_count;
     const uint32_t *eargb;
+    // A native batch's run goes on past a change of page, putting the new
+    // page's header itself from these (DC_PVR_PageHeaders; null: it stops
+    // there), and gives back in page_id the page it ended on.
+    const void *run_headers;
+    int32_t run_header_count;
+    // A face across the near plane, cut and put in the run's own place
+    // without stopping it (emit_sh4.S, near_t): the call (M_RunNear; null:
+    // the run stops there, as before) and what it needs.
+    struct MESH_BATCHER *batcher;
+    const struct M_BINDING *bind;
+    int32_t (*near)(void *run, const OUTPUT_MESH_INDEX *idx, uint8_t *out,
+                    int32_t room);
 } M_EMIT_RUN;
 _Static_assert(offsetof(M_EMIT_RUN, cel_dark) == 96, "emit_sh4.S layout");
 _Static_assert(offsetof(M_EMIT_RUN, sq_delta) == 100, "emit_sh4.S layout");
 _Static_assert(offsetof(M_EMIT_RUN, face_lights) == 104, "emit_sh4.S layout");
 _Static_assert(offsetof(M_EMIT_RUN, eargb) == 112, "emit_sh4.S layout");
+_Static_assert(offsetof(M_EMIT_RUN, run_headers) == 116, "emit_sh4.S layout");
+_Static_assert(offsetof(M_EMIT_RUN, run_header_count) == 120, "emit_sh4.S layout");
+_Static_assert(offsetof(M_EMIT_RUN, near) == 132, "emit_sh4.S layout");
 _Static_assert(offsetof(M_EMIT_RUN, indices) == 32, "emit_sh4.S layout");
 _Static_assert(offsetof(M_EMIT_RUN, page_id) == 64, "emit_sh4.S layout");
 _Static_assert(offsetof(M_EMIT_RUN, sargb) == 72, "emit_sh4.S layout");
@@ -8493,6 +8761,106 @@ static void M_VerifyEnd(
 }
 #endif
 
+// emit_sh4.S's call for a face across the near plane, its run going on (r4
+// the run, r5 its three indices, r6 where its corners go, r7 the room left):
+// the bytes it wrote (0 for none: turned away or all behind), or -1 to leave
+// it to the C code after the run (no room for four corners). The cut is the
+// C code's own (M_EmitNear), the corners of a native batch scattered first.
+static int32_t M_RunNear(
+    void *const run_ptr, const OUTPUT_MESH_INDEX *const idx, uint8_t *const out,
+    const int32_t room)
+{
+    if (room < 4 * (int32_t)sizeof(pvr_vertex_t)) {
+        return -1;
+    }
+    const M_EMIT_RUN *const run = run_ptr;
+    MESH_BATCHER *const batcher = run->batcher;
+    if (batcher->nat_map != nullptr) {
+        M_NatScatter(batcher, idx, 3);
+    }
+    const M_XVERT *const xv = batcher->xverts;
+    if ((xv[idx[0]].clip & xv[idx[1]].clip & xv[idx[2]].clip & M_CLIP_CULL)
+        != 0) {
+        return 0;
+    }
+    const int32_t n = M_EmitNear(batcher, run->bind, idx, (pvr_vertex_t *)out);
+    return n * (int32_t)sizeof(pvr_vertex_t);
+}
+
+// The run through the assembly (the native batch's or the plain one), on
+// past the faces across the near plane that stop it: each cut in the run's
+// own place (M_RunNear) and the assembly called again from the next face,
+// the run kept open; then closed (DC_PVR_EndRunAt). Returns the indices
+// taken. A face the C code does otherwise (folded, turned away by the face
+// lights, a page with no header, no room) stops it as before.
+static int32_t M_RunAll(
+    MESH_BATCHER *const batcher, const M_BINDING *const bind,
+    M_EMIT_RUN *const run, const bool header, const bool map)
+{
+    uint8_t *const out0 = run->out;
+    const int32_t space0 = run->space;
+    int32_t used = 0;
+    int32_t written = 0;
+    int32_t polys = 0;
+    for (;;) {
+        if (map) {
+            dc_emit_run_map(run);
+        } else {
+            dc_emit_run(run);
+        }
+        used += run->used;
+        written += run->written;
+        polys += run->polys;
+        const int32_t left = run->count - run->used;
+        if (run->near == nullptr || left < 3) {
+            break;
+        }
+        const OUTPUT_MESH_INDEX *const next = run->indices + run->used;
+        if (bind->page[next[0]] != run->page_id) {
+            break;
+        }
+        const bool quad = left >= 6 && M_IsQuad(next)
+            && bind->page[next[3]] == run->page_id;
+        const int32_t corners = quad ? 6 : 3;
+        if (map) {
+            M_NatScatter(batcher, next, corners);
+        }
+        const M_XVERT *const xv = batcher->xverts;
+        uint8_t any = 0;
+        uint8_t all = 0xFF;
+        for (int32_t k = 0; k < corners; k++) {
+            any |= xv[next[k]].clip;
+            all &= xv[next[k]].clip;
+        }
+        if ((any & M_CLIP_NEAR) == 0 || (all & M_CLIP_CULL) != 0) {
+            break; // stopped for another reason: the C code's
+        }
+        int32_t took = 0;
+        for (int32_t h = 0; h < corners; h += 3) {
+            const int32_t bytes =
+                M_RunNear(run, next + h, out0 + written, space0 - written);
+            if (bytes < 0) {
+                break;
+            }
+            written += bytes;
+            polys += bytes > 0 ? 1 : 0;
+            took += 3;
+        }
+        if (took == 0) {
+            break;
+        }
+        used += took;
+        run->indices = next + took;
+        run->count = left - took;
+        run->out = out0 + written;
+        run->space = space0 - written;
+    }
+    DC_PVR_EndRunAt(
+        (size_t)written, polys, header,
+        run->page_id == M_NO_PAGE ? DC_PVR_NO_TEXTURE : run->page_id);
+    return used;
+}
+
 // Takes the faces of a run that are plain (see emit_sh4.S) off M_EmitIndices's
 // hands: returns how many indices it took, none when the first face is not.
 static int32_t M_EmitRunFast(
@@ -8530,6 +8898,15 @@ static int32_t M_EmitRunFast(
         .face_light_count = batcher->face_light_count,
         .eargb = batcher->eargb,
     };
+    // The faces across the near plane cut in the run (not with the face
+    // lights' darkening nor the cel copies, which the C code does).
+#if !defined(DC_EMIT_VERIFY)
+    if (batcher->face_light_count == 0 && !batcher->cel_emit) {
+        run.batcher = batcher;
+        run.bind = bind;
+        run.near = M_RunNear;
+    }
+#endif
     if (batcher->nat_map != nullptr) {
         // Each corner's vertex at the batch buffer (in sargb) plus its map
         // entry, the fog colour in the vertex (oargb only says there is one).
@@ -8540,9 +8917,17 @@ static int32_t M_EmitRunFast(
         run.cel_dark = 0;
         run.face_light_count = 0;
 #if !defined(DC_EMIT_VERIFY)
-        dc_emit_run_map(&run);
-        DC_PVR_EndRun((size_t)run.written, run.polys, header);
-        return run.used;
+        // On past the changes of page (each header put in the run): the
+        // caller's page made the one it ended on.
+        if (batcher->emit_page_at != nullptr) {
+            run.run_headers = DC_PVR_PageHeaders(&run.run_header_count);
+        }
+        const int32_t used = M_RunAll(batcher, bind, &run, header, true);
+        if (run.page_id != page) {
+            *batcher->emit_page_at = run.page_id;
+            batcher->emit_page = run.page_id;
+        }
+        return used;
 #endif
     }
     // Lara's cel shading keeps a copy of each lit face (M_KeepCel): room for
@@ -8611,14 +8996,31 @@ static int32_t M_EmitRunFast(
         run.sq_delta = (int32_t)((uintptr_t)run.out - (uintptr_t)at);
     }
 #endif
-    dc_emit_run(&run);
+    // On past the changes of page as the native batches' (no cel copies,
+    // whose runs go by page, nor the face lights' way).
+    if (!cel && batcher->emit_page_at != nullptr
+        && batcher->face_light_count == 0) {
+        run.run_headers = DC_PVR_PageHeaders(&run.run_header_count);
+    }
 #if defined(TRX_DC_SQ_VERTICES)
+    // (Through a store queue the C cannot write the cut faces: none.)
+    run.near = nullptr;
+    dc_emit_run(&run);
     if (sq) {
         sq_wait();
         sq_unlock();
     }
+    DC_PVR_EndRunAt(
+        (size_t)run.written, run.polys, header,
+        run.page_id == M_NO_PAGE ? DC_PVR_NO_TEXTURE : run.page_id);
+    const int32_t used = run.used;
+#else
+    const int32_t used = M_RunAll(batcher, bind, &run, header, false);
 #endif
-    DC_PVR_EndRun((size_t)run.written, run.polys, header);
+    if (run.page_id != page) {
+        *batcher->emit_page_at = run.page_id;
+        batcher->emit_page = run.page_id;
+    }
     if (cel) {
         const int32_t made = (int32_t)(run.cel_end - run.cel_out);
         batcher->cel_count += made;
@@ -8629,9 +9031,9 @@ static int32_t M_EmitRunFast(
         }
     }
     g_DC_ProbeUs[DC_PROBE_A_RUNS]++; // TEMP
-    g_DC_ProbeUs[DC_PROBE_A_FACES] += run.used / 3; // TEMP
-    g_DC_ProbeUs[DC_PROBE_A_EMPTY] += run.used == 0 ? 1 : 0; // TEMP
-    return run.used;
+    g_DC_ProbeUs[DC_PROBE_A_FACES] += used / 3; // TEMP
+    g_DC_ProbeUs[DC_PROBE_A_EMPTY] += used == 0 ? 1 : 0; // TEMP
+    return used;
 #endif
 }
 
@@ -8734,6 +9136,9 @@ static void M_EmitIndices(
     const OUTPUT_MESH_INDEX *const indices, const int32_t count,
     const DC_BLEND blend, int32_t *const page)
 {
+    // Only the plain and punch-through runs go on past a page (not the
+    // trilinear pass, which skips the pages with no mipmaps).
+    batcher->emit_page_at = blend == DC_BLEND_TRILINEAR ? nullptr : page;
     if ((g_DC_AsmOff4 & 1024) != 0) {
         M_EmitIndicesC(batcher, bind, indices, count, blend, page);
         return;
@@ -11155,7 +11560,7 @@ static void M_EmitBump(
 }
 
 // Pulls the texture coordinates of each face of a run towards the face's
-// middle by up to half a texel, so that bilinear filtering samples nothing
+// middle by up to half a texel (more with mipmaps: M_Inset), so that bilinear filtering samples nothing
 // of the next texture on the page (the desktop clamps them to the texture in
 // its shader). Once, as the coordinates are filled: TR's vertices belong
 // each to one face.
@@ -11188,11 +11593,12 @@ static void M_InsetRun(
         const float inv_n = n == 4 ? 0.25f : 1.0f / 3.0f;
         cu *= inv_n;
         cv *= inv_n;
+        const bool mip = DC_PVR_HasMipmaps(bind->page[corners[0]]);
         for (int32_t k = 0; k < n; k++) {
             bind->uv[corners[k] * 2] =
-                M_PackUV(uv[k][0] + M_Inset(cu - uv[k][0]));
+                M_PackUV(uv[k][0] + M_Inset(cu - uv[k][0], mip));
             bind->uv[corners[k] * 2 + 1] =
-                M_PackUV(uv[k][1] + M_Inset(cv - uv[k][1]));
+                M_PackUV(uv[k][1] + M_Inset(cv - uv[k][1], mip));
         }
     }
 }
@@ -11322,6 +11728,7 @@ static void M_DrawInstance(
         && (inst->room == nullptr || !inst->room->flags.underwater
             || water == LWS_UNDERWATER || water == LWS_SURFACE);
     DC_PVR_SetShadowReceiver(is_room && M_VolumesOn());
+    DC_PVR_SetSharpMips(bind->needs_room_lights);
     batcher->emitted = false;
     batcher->chunk_emit_us = 0;
     DC_PROBE_STOP(DC_PROBE_D_PRE, probe_pre);
@@ -11468,6 +11875,7 @@ static void M_DrawInstance(
 
 static void M_PrepareFrame(void)
 {
+    m_PassSerial++;
     m_ObjInstancesThisFrame = 0;
     if (m_WhiteARGB[M_WHITE_K_MAX] == 0) {
         M_InitWhite();
@@ -12254,6 +12662,7 @@ static void M_RenderPass(const SCENE_SOURCE *const source, const SCENE_PASS pass
     // The particles and the other sources keep their own fog.
     DC_PVR_SetFogTable(false);
     DC_PVR_SetShadowReceiver(false);
+    DC_PVR_SetSharpMips(false);
     if (pass == SCENE_PASS_BLEND_ADD) {
         M_DrawParticles(0);
         M_DrawQuads(0);
@@ -12419,7 +12828,29 @@ typedef struct {
     int32_t length;
     int32_t page;
     int32_t cell;
+    int32_t dir;
 } M_CHUNK_PRIM;
+
+// Which of the six ways along the axes a face's normal (e1 x e2 of its first
+// three corners) mostly points: a chunk's faces go by it, so that a native
+// batch's faces of one way lie together (M_NAT_BATCH's ways).
+static int32_t M_FaceDir(
+    const OUTPUT_MESH_VERTEX *const p0, const OUTPUT_MESH_VERTEX *const p1,
+    const OUTPUT_MESH_VERTEX *const p2)
+{
+    const float e1[3] = { p1->pos.x - p0->pos.x, p1->pos.y - p0->pos.y,
+                          p1->pos.z - p0->pos.z };
+    const float e2[3] = { p2->pos.x - p0->pos.x, p2->pos.y - p0->pos.y,
+                          p2->pos.z - p0->pos.z };
+    const float n[3] = { e1[1] * e2[2] - e1[2] * e2[1],
+                         e1[2] * e2[0] - e1[0] * e2[2],
+                         e1[0] * e2[1] - e1[1] * e2[0] };
+    int32_t k = 0;
+    for (int32_t j = 1; j < 3; j++) {
+        k = fabsf(n[j]) > fabsf(n[k]) ? j : k;
+    }
+    return k * 2 + (n[k] < 0.0f ? 1 : 0);
+}
 
 static int M_CompareChunkPrims(const void *const a, const void *const b)
 {
@@ -12427,6 +12858,9 @@ static int M_CompareChunkPrims(const void *const a, const void *const b)
     const M_CHUNK_PRIM *const pb = b;
     if (pa->cell != pb->cell) {
         return pa->cell < pb->cell ? -1 : 1;
+    }
+    if (pa->dir != pb->dir) {
+        return pa->dir < pb->dir ? -1 : 1;
     }
     if (pa->page != pb->page) {
         return pa->page < pb->page ? -1 : 1;
@@ -12530,7 +12964,7 @@ static void M_BuildChunks(M_BINDING *const bind)
     const OUTPUT_MESH_VERTEX *const vertices = Vector_GetData(mesh->vertices);
 
     // The grid's cells, grown until the room has few enough.
-    int32_t cell = M_CHUNK_CELL;
+    int32_t cell = DC_Mode_Get()->native ? M_CHUNK_CELL_NATIVE : M_CHUNK_CELL;
     int32_t dim[3];
     for (;;) {
         for (int32_t k = 0; k < 3; k++) {
@@ -12595,6 +13029,9 @@ static void M_BuildChunks(M_BINDING *const bind)
                 .length = length,
                 .page = bind->page[indices[i]],
                 .cell = used[c],
+                .dir = M_FaceDir(
+                    &vertices[indices[i]], &vertices[indices[i + 1]],
+                    &vertices[indices[i + 2]]),
             };
             i += length;
         }
@@ -13188,6 +13625,60 @@ static void M_NatBounds(
     }
 }
 
+// A batch's runs by the way their faces turn (M_NAT_BATCH's ways); none when
+// its faces do not come in at most six runs of one way each.
+static void M_NatWays(
+    M_NAT_BATCH *const b, const OUTPUT_MESH_VERTEX *const nv,
+    const OUTPUT_MESH_INDEX *const opaque, const uint16_t *const vref)
+{
+    b->way_count = 0;
+    if (b->bill) {
+        return;
+    }
+    const int32_t end = b->start + b->count;
+    for (int32_t i = b->start; i + 2 < end;) {
+        const int32_t len = i + 5 < end && M_IsQuad(&opaque[i]) ? 6 : 3;
+        const int32_t dir = M_FaceDir(
+            &nv[vref[opaque[i]]], &nv[vref[opaque[i + 1]]],
+            &nv[vref[opaque[i + 2]]]);
+        if (b->way_count == 0 || b->ways[b->way_count - 1].dir != dir) {
+            if (b->way_count == 6) {
+                b->way_count = 0;
+                return;
+            }
+            b->ways[b->way_count].start = (uint16_t)(i - b->start);
+            b->ways[b->way_count].count = 0;
+            b->ways[b->way_count].dir = (int8_t)dir;
+            b->ways[b->way_count].dmin = INT16_MAX;
+            b->way_count++;
+        }
+        const int32_t w = b->way_count - 1;
+        b->ways[w].count = (uint16_t)(i + len - b->start - b->ways[w].start);
+        // Square to the axis: every corner of the face at one distance
+        // along it (the other two axes' parts of its normal nil).
+        const int32_t k = dir / 2;
+        const float sign = (dir & 1) ? -1.0f : 1.0f;
+        bool square = b->ways[w].dmin != INT16_MIN;
+        float d = 0.0f;
+        for (int32_t j = 0; j < len && square; j++) {
+            const OUTPUT_MESH_VERTEX *const q = &nv[vref[opaque[i + j]]];
+            const float at =
+                (k == 0 ? q->pos.x : k == 1 ? q->pos.y : q->pos.z) * sign;
+            if (j == 0) {
+                d = at;
+            } else {
+                square = at == d;
+            }
+        }
+        // A run with a face not square to its axis, or off the whole units,
+        // is never left out (INT16_MIN: no eye lies behind it).
+        square = square && d == floorf(d) && d > INT16_MIN && d <= INT16_MAX;
+        b->ways[w].dmin =
+            square ? (int16_t)MIN((float)b->ways[w].dmin, d) : INT16_MIN;
+        i += len;
+    }
+}
+
 // Bakes a chunked room for the native rooms (see M_NAT_BATCH): each chunk's
 // faces, run by run, into batches of at most M_NAT_MAX distinct vertices;
 // the vertices laid out batch after batch (one shared by two batches is
@@ -13331,6 +13822,7 @@ static void M_BakeNative(M_BINDING *const bind)
                     && (nv[v].flags & VERT_NO_LIGHTING) == 0;
             }
             M_NatBounds(nbat, nv, opaque, bind->vref);
+            M_NatWays(nbat, nv, opaque, bind->vref);
         }
         M_NAT_BATCH *const al = &bind->nat_always;
         *al = (M_NAT_BATCH) { .vstart = always_v, .vcount = nn - always_v };
@@ -13544,8 +14036,10 @@ void DC_MeshBatcher_FinishObject(
     MESH_BATCHER *const batcher, const MESH_INSTANCE *const inst)
 {
     // As MeshBatcher_Stage for the opaque pass, the instance already in place.
+    // A rig casts nothing as a whole (one matrix): its meshes' casters are
+    // given one by one (DC_MeshBatcher_AddCaster).
     int16_t caster_index = m_StagingLara ? M_LARA_NOT_CASTER : -1;
-    if (m_Casting && m_CasterCount < M_MAX_CASTERS) {
+    if (m_Casting && m_CasterCount < M_MAX_CASTERS && inst->rig_bones == 0) {
         const M_BINDING *const bind = M_GetBinding(batcher, inst->mesh);
         if (bind != nullptr && bind->vertex_count > 0) {
             M_CASTER *const caster = &m_Casters[m_CasterCount++];
@@ -13563,6 +14057,29 @@ void DC_MeshBatcher_FinishObject(
     }
     Vector_Add(batcher->casters[SCENE_PASS_OPAQUE], &caster_index);
     MeshBatcher_Stage(batcher, inst, SCENE_PASS_BLEND_ADD);
+}
+
+void DC_MeshBatcher_AddCaster(
+    MESH_BATCHER *const batcher, const OUTPUT_MESH *const mesh,
+    const MATRIX *const wmatrix, const ROOM *const room)
+{
+    if (!m_Casting || m_CasterCount >= M_MAX_CASTERS) {
+        return;
+    }
+    const M_BINDING *const bind = M_GetBinding(batcher, mesh);
+    if (bind == nullptr || bind->vertex_count <= 0) {
+        return;
+    }
+    M_CASTER *const caster = &m_Casters[m_CasterCount++];
+    caster->bind = bind;
+    memcpy(caster->bounds, bind->bounds, sizeof(caster->bounds));
+    M_WorldMatrix(wmatrix, caster->world);
+    caster->room = room;
+    caster->group = m_CasterGroup;
+    caster->lara = m_StagingLara;
+    caster->key = m_StagingLara ? -1 : m_CasterKey;
+    caster->lara_idx =
+        m_StagingLara ? (int16_t)m_LaraCasterCount++ : (int16_t)-1;
 }
 
 void DC_Shadow_SetCasting(const bool casting)

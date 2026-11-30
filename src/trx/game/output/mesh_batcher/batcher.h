@@ -78,6 +78,11 @@ void MeshBatcher_Stage(
 MESH_INSTANCE *DC_MeshBatcher_BeginObject(MESH_BATCHER *batcher);
 void DC_MeshBatcher_FinishObject(
     MESH_BATCHER *batcher, const MESH_INSTANCE *inst);
+// A mesh's shadow caster alone (no instance), where the matrix puts it: a
+// rig's meshes cast one by one, the rig drawn as one.
+void DC_MeshBatcher_AddCaster(
+    MESH_BATCHER *batcher, const OUTPUT_MESH *mesh, const MATRIX *wmatrix,
+    const ROOM *room);
 // A particle as the PSX draws it (TOMB3.EXE 0x73560): one projection of its
 // centre and one quad, no mesh instance and no matrix. half is the world
 // size of the quad's half side at the camera's plane; the corners go round the

@@ -11,6 +11,7 @@
 #include "loading_font.h"
 
 #include "bump_page.h"
+#include "mip_owner.h"
 
 #include <platform/dreamcast/bfont_small.h>
 #include <platform/dreamcast/dc_games.h>
@@ -122,6 +123,7 @@ typedef struct {
     bool half;
     bool shadow;
     bool fog; // the table's fog (M_FogTableOn)
+    bool sharp; // the sharper mipmaps (M_IsSharp)
 } M_LIST;
 
 // What a list holds this frame, in all its pieces.
@@ -283,6 +285,9 @@ static struct {
     bool hashed[M_MAX_TEXTURE_PAGES];
     // A page that has its mipmaps (VQ, or twiddled with M_LoadRawMips).
     bool mip[M_MAX_TEXTURE_PAGES];
+    // A twiddled page whose levels wait for the level's textures (made at
+    // DC_PVR_CommitTexturePages, from the page in video memory).
+    bool mip_pending[M_MAX_TEXTURE_PAGES];
     uint32_t hash[M_MAX_TEXTURE_PAGES];
 } m_Pages = {};
 // A VQ page: a codebook of 256 2x2 blocks, then a byte per block of the page,
@@ -1389,42 +1394,63 @@ static pvr_ptr_t M_LoadVQ(const uint32_t hash, bool *const mip)
 // then the page itself at this offset.
 #define M_RAW_MIP_BYTES 0xAAB0
 
-// Half of a level of size x size (linear) into dst, which may be src. A
-// see-through texel's colour is whatever the artist left (black): only the
-// solid ones give theirs to the average, and the texel is solid when most of
-// its four are.
+// Half of a level of size x size (linear) into dst, which may be src; the
+// owners (mip_owner.h, null for none) likewise. Each texel is made from one
+// texture's texels only. A see-through texel's colour is whatever the artist
+// left (black): only the solid ones give theirs to the average, and the texel
+// is solid when most of its four are.
 static void M_HalveLevel(
-    uint16_t *const dst, const uint16_t *const src, const int32_t size,
-    const bool argb4444)
+    uint16_t *const dst, const uint16_t *const src, uint16_t *const owner,
+    const int32_t size, const bool argb4444)
 {
     const int32_t half = size / 2;
     for (int32_t y = 0; y < half; y++) {
         for (int32_t x = 0; x < half; x++) {
+            const uint32_t mask = DC_Mip_Pick(owner, owner, size, x, y);
             const uint16_t t[4] = {
                 src[2 * y * size + 2 * x],
                 src[2 * y * size + 2 * x + 1],
                 src[(2 * y + 1) * size + 2 * x],
                 src[(2 * y + 1) * size + 2 * x + 1],
             };
+            uint32_t in = 0;
+            for (int32_t k = 0; k < 4; k++) {
+                in += (mask >> k) & 1;
+            }
             uint16_t out;
             if (argb4444) {
+                // Colour from the texels not wholly see-through.
                 uint32_t sum[4] = {};
+                uint32_t seen = 0;
                 for (int32_t k = 0; k < 4; k++) {
-                    for (int32_t c = 0; c < 4; c++) {
-                        sum[c] += (t[k] >> (c * 4)) & 0xF;
+                    seen += ((mask >> k) & 1) && (t[k] >> 12) != 0;
+                }
+                for (int32_t k = 0; k < 4; k++) {
+                    if (((mask >> k) & 1) == 0) {
+                        continue;
+                    }
+                    sum[3] += t[k] >> 12;
+                    if (seen == 0 || (t[k] >> 12) != 0) {
+                        for (int32_t c = 0; c < 3; c++) {
+                            sum[c] += (t[k] >> (c * 4)) & 0xF;
+                        }
                     }
                 }
-                out = 0;
-                for (int32_t c = 0; c < 4; c++) {
-                    out |= (uint16_t)(((sum[c] + 2) / 4) << (c * 4));
+                const uint32_t n = seen != 0 ? seen : in;
+                out = (uint16_t)(((sum[3] + in / 2) / in) << 12);
+                for (int32_t c = 0; c < 3; c++) {
+                    out |= (uint16_t)(((sum[c] + n / 2) / n) << (c * 4));
                 }
             } else {
                 int32_t solid = 0;
                 for (int32_t k = 0; k < 4; k++) {
-                    solid += t[k] >> 15;
+                    solid += ((mask >> k) & 1) && (t[k] >> 15) != 0;
                 }
                 uint32_t r = 0, g = 0, b = 0, n = 0;
                 for (int32_t k = 0; k < 4; k++) {
+                    if (((mask >> k) & 1) == 0) {
+                        continue;
+                    }
                     if (solid == 0 || (t[k] >> 15) != 0) {
                         r += (t[k] >> 10) & 0x1F;
                         g += (t[k] >> 5) & 0x1F;
@@ -1432,7 +1458,7 @@ static void M_HalveLevel(
                         n++;
                     }
                 }
-                out = (uint16_t)((solid >= 2 ? 0x8000 : 0)
+                out = (uint16_t)((solid * 2 >= (int32_t)in ? 0x8000 : 0)
                                  | (((r + n / 2) / n) << 10)
                                  | (((g + n / 2) / n) << 5) | ((b + n / 2) / n));
             }
@@ -1442,9 +1468,11 @@ static void M_HalveLevel(
 }
 
 // The levels below a twiddled page (its first M_RAW_MIP_BYTES), made from its
-// texels; false if there was no room to make them.
+// texels (linear) and its owners (mip_owner.h, changed; null for none); false
+// if there was no room to make them.
 static bool M_LoadRawMips(
-    const pvr_ptr_t ptr, const uint16_t *const texels, const bool argb4444)
+    const pvr_ptr_t ptr, const uint16_t *const texels, uint16_t *const owner,
+    const bool argb4444)
 {
     enum { M_SIZE = TEXTURE_PAGE_WIDTH / 2 };
     uint16_t *const level = malloc(M_SIZE * M_SIZE * sizeof(uint16_t));
@@ -1457,7 +1485,7 @@ static bool M_LoadRawMips(
     uint16_t head[8] = {}; // 6 bytes, the 1x1 and the 2x2
     const uint16_t *src = texels;
     for (int32_t size = M_SIZE; size >= 1; size /= 2) {
-        M_HalveLevel(level, src, size * 2, argb4444);
+        M_HalveLevel(level, src, owner, size * 2, argb4444);
         src = level;
         uint16_t *const out = size >= 4 ? twiddled : &head[size == 2 ? 4 : 3];
         for (int32_t y = 0; y < size; y++) {
@@ -1475,6 +1503,70 @@ static bool M_LoadRawMips(
     free(level);
     free(twiddled);
     return true;
+}
+
+// Which of the level's textures each texel of a page belongs to
+// (mip_owner.h); false if no texture is on it.
+static bool M_FillMipOwners(const int32_t page, uint16_t *const owner)
+{
+    memset(owner, 0, DC_MIP_PAGE * DC_MIP_PAGE * sizeof(uint16_t));
+    bool any = false;
+    const int32_t count = Output_GetObjectTextureCount();
+    for (int32_t i = 0; i < count; i++) {
+        const OBJECT_TEXTURE *const texture = Output_GetObjectTexture(i);
+        if (texture->tex_page != page || texture->uv_count <= 0) {
+            continue;
+        }
+        uint16_t u[4];
+        uint16_t v[4];
+        const int32_t corners = MIN(texture->uv_count, 4);
+        for (int32_t j = 0; j < corners; j++) {
+            u[j] = texture->uv[j].u;
+            v[j] = texture->uv[j].v;
+        }
+        DC_Mip_Own(owner, (uint16_t)(i + 1), u, v, corners);
+        any = true;
+    }
+    return any;
+}
+
+// The levels of a twiddled page loaded with room for them, made from the page
+// in video memory and the level's textures (by the whole page, short of RAM
+// for those); false if there was no RAM at all.
+static bool M_MakeRawMips(const int32_t page)
+{
+    const size_t bytes = TEXTURE_PAGE_SIZE * sizeof(uint16_t);
+    uint16_t *const texels = malloc(bytes);
+    uint16_t *const owner = malloc(bytes);
+    bool done = false;
+    if (texels != nullptr) {
+        const volatile uint16_t *const src = (const volatile uint16_t *)(
+            (uint8_t *)m_Pages.ptr[page] + M_RAW_MIP_BYTES);
+        for (int32_t y = 0; y < TEXTURE_PAGE_HEIGHT; y++) {
+            for (int32_t x = 0; x < TEXTURE_PAGE_WIDTH; x++) {
+                texels[y * TEXTURE_PAGE_WIDTH + x] = src[M_Twiddle(x, y)];
+            }
+        }
+        const bool owned = owner != nullptr && M_FillMipOwners(page, owner);
+        done = M_LoadRawMips(
+            m_Pages.ptr[page], texels, owned ? owner : nullptr,
+            m_Pages.format[page] == TEXTURE_PAGE_ARGB4444);
+    }
+    free(texels);
+    free(owner);
+    return done;
+}
+
+// A page's levels, if they wait (mip_pending).
+static void M_CommitRawMips(const int32_t page)
+{
+    if (!m_Pages.mip_pending[page] || m_Pages.ptr[page] == nullptr) {
+        return;
+    }
+    m_Pages.mip_pending[page] = false;
+    if (!M_MakeRawMips(page)) {
+        LOG_WARNING("No RAM for texture page %d's mipmaps", page);
+    }
 }
 
 void DC_PVR_StoreTexturePage(
@@ -1497,6 +1589,7 @@ void DC_PVR_StoreTexturePage(
     m_Pages.hashed[page] = format == TEXTURE_PAGE_ARGB1555;
     m_Pages.hash[page] = m_Pages.hashed[page] ? M_HashPage(texels) : 0;
     m_Pages.mip[page] = false;
+    m_Pages.mip_pending[page] = false;
     m_Pages.ptr[page] = m_Pages.hashed[page]
         ? M_LoadVQ(m_Pages.hash[page], &m_Pages.mip[page])
         : nullptr;
@@ -1515,15 +1608,16 @@ void DC_PVR_StoreTexturePage(
             (unsigned)(pvr_mem_available() / 1024));
         return;
     }
-    m_Pages.mip[page] = mip
-        && M_LoadRawMips(
-            m_Pages.ptr[page], texels, format == TEXTURE_PAGE_ARGB4444);
-    // (Without its levels, for want of RAM, the page sits at the start.)
+    // The page after the room for its levels, which wait for the level's
+    // textures (DC_PVR_CommitTexturePages) unless they are known already.
+    m_Pages.mip[page] = mip;
+    m_Pages.mip_pending[page] = mip;
     pvr_txr_load_ex(
-        (void *)texels,
-        (uint8_t *)m_Pages.ptr[page] + (m_Pages.mip[page] ? skip : 0),
-        TEXTURE_PAGE_WIDTH,
-        TEXTURE_PAGE_HEIGHT, PVR_TXRLOAD_16BPP);
+        (void *)texels, (uint8_t *)m_Pages.ptr[page] + skip,
+        TEXTURE_PAGE_WIDTH, TEXTURE_PAGE_HEIGHT, PVR_TXRLOAD_16BPP);
+    if (mip && m_Pages.committed) {
+        M_CommitRawMips(page);
+    }
 }
 
 // The disc's levelpages.bin (texvq -l): "LPG1", u32 count, then per level
@@ -1613,6 +1707,7 @@ bool DC_PVR_StoreTexturePageHashed(
     m_Pages.hashed[page] = true;
     m_Pages.hash[page] = hash;
     m_Pages.mip[page] = false;
+    m_Pages.mip_pending[page] = false;
     m_Pages.ptr[page] = M_LoadVQ(hash, &m_Pages.mip[page]);
     m_Pages.vq[page] = m_Pages.ptr[page] != nullptr;
     if (!m_Pages.vq[page]) {
@@ -1691,6 +1786,9 @@ static void M_LoadDiscBumps(void)
 
 void DC_PVR_CommitTexturePages(void)
 {
+    for (int32_t i = 0; i < m_Pages.count; i++) {
+        M_CommitRawMips(i);
+    }
     M_CloseVQ();
     M_LoadDiscBumps();
     m_Pages.committed = true;
@@ -2068,6 +2166,10 @@ float DC_PVR_Depth2D(float v)
 }
 
 static bool m_Trilinear = false;
+// The rooms' faces read their mipmaps a level sharper (D adjust 0.5): the
+// chip picks one level a pixel by the longer of its two sides, so a floor
+// seen edge on, as the one before Lara, blurred close up.
+static bool m_SharpMips = false;
 
 bool DC_PVR_HasMipmaps(const int32_t page)
 {
@@ -2078,6 +2180,18 @@ void DC_PVR_SetTrilinear(const bool on)
 {
     m_StateDirty |= m_Trilinear != on;
     m_Trilinear = on;
+}
+
+void DC_PVR_SetSharpMips(const bool sharp)
+{
+    m_StateDirty |= m_SharpMips != sharp;
+    m_SharpMips = sharp;
+}
+
+static bool M_IsSharp(void)
+{
+    return m_SharpMips && m_Page >= 0 && m_Page < m_Pages.count
+        && m_Pages.mip[m_Page];
 }
 
 void DC_PVR_SetFilter(const bool bilinear)
@@ -2598,7 +2712,10 @@ static void M_CompileHeader(pvr_poly_hdr_t *const hdr)
         // A page loaded with its levels is always read as one, whatever the
         // filter (else the chip takes the levels for the page). Bilinear or
         // point within a level: trilinear would send each polygon twice.
-        cxt.txr.mipmap = m_Pages.mip[m_Page] && half == nullptr;        // The texture's own alpha is what cuts the colour key out and fades
+        cxt.txr.mipmap = m_Pages.mip[m_Page] && half == nullptr;
+        if (cxt.txr.mipmap && M_IsSharp()) {
+            cxt.txr.mipmap_bias = PVR_MIPBIAS_0_50;
+        }        // The texture's own alpha is what cuts the colour key out and fades
         // soft edges; the opaque list has no use for it. (The field is true
         // to disable.)
         cxt.txr.alpha = m_Blend == DC_BLEND_OPAQUE;
@@ -2687,7 +2804,8 @@ static void M_CachedHeader(pvr_poly_hdr_t *const hdr)
         | ((uint32_t)m_Blend << 16) | ((uint32_t)(m_Current - m_Lists) << 22)
         | (m_DepthTest ? 1u << 25 : 0) | (m_Bilinear ? 1u << 26 : 0)
         | (m_HalfPages ? 1u << 27 : 0) | (M_IsShadowed() ? 1u << 28 : 0)
-        | (M_FogTableOn() ? 1u << 29 : 0) | (m_Trilinear ? 1u << 30 : 0);
+        | (M_FogTableOn() ? 1u << 29 : 0) | (m_Trilinear ? 1u << 30 : 0)
+        | (M_IsSharp() ? 1u << 31 : 0);
     const uint32_t slot = (key * 2654435761u) >> (32 - M_HEADER_CACHE_BITS);
     if (m_HeaderCache[slot].gen != m_HeaderGen
         || m_HeaderCache[slot].key != key) {
@@ -2743,7 +2861,7 @@ static bool M_SameState(const M_LIST *const list)
             && list->page == m_Page && list->depth_test == m_DepthTest
             && list->filter == m_Bilinear && list->half == m_HalfPages
             && list->shadow == M_IsShadowed()
-            && list->fog == M_FogTableOn());
+            && list->fog == M_FogTableOn() && list->sharp == M_IsSharp());
 }
 
 // Puts the header for the state now set at the tail of the list.
@@ -2760,6 +2878,7 @@ static void M_PutHeader(M_LIST *const list)
     list->half = m_HalfPages;
     list->shadow = M_IsShadowed();
     list->fog = M_FogTableOn();
+    list->sharp = M_IsSharp();
 }
 
 size_t DC_PVR_ReliefRoom(void)
@@ -2817,6 +2936,87 @@ uint8_t *DC_PVR_BeginRun(size_t *const space, bool *const header)
     }
     *space = list->frame_capacity - used;
     return (uint8_t *)list->buffer + used;
+}
+
+// The header of the state now set for each of the level's pages (the page
+// alone told apart), for a run that changes page as it goes and puts each
+// header itself (emit_sh4.S, the native rooms'): a few such states a frame,
+// each kept till the headers change (m_HeaderGen).
+#define M_PAGE_HDR_SLOTS 4
+static struct {
+    uint32_t key;
+    uint32_t gen;
+    int32_t count;
+    pvr_poly_hdr_t hdr[M_MAX_TEXTURE_PAGES] __attribute__((aligned(32)));
+} m_PageHdr[M_PAGE_HDR_SLOTS];
+static int32_t m_PageHdrNext = 0;
+
+// A page as DC_PVR_SetState keeps it: one with no texture, none.
+static int32_t M_KeptPage(const int32_t page)
+{
+    return page >= 0 && page < m_Pages.count && m_Pages.ptr[page] != nullptr
+        ? page
+        : DC_PVR_NO_TEXTURE;
+}
+
+const void *DC_PVR_PageHeaders(int32_t *const count)
+{
+    *count = 0;
+    if (!m_InFrame || m_Current == nullptr || m_Page < 0
+        || m_Pages.count <= 0 || !m_Pages.committed) {
+        return nullptr;
+    }
+    // The state but the page, as M_CachedHeader keys it (the sharper
+    // mipmaps go by the page: each entry takes its own).
+    const uint32_t key = ((uint32_t)m_Blend << 16)
+        | ((uint32_t)(m_Current - m_Lists) << 22) | (m_DepthTest ? 1u << 25 : 0)
+        | (m_Bilinear ? 1u << 26 : 0) | (m_HalfPages ? 1u << 27 : 0)
+        | (M_IsShadowed() ? 1u << 28 : 0) | (M_FogTableOn() ? 1u << 29 : 0)
+        | (m_Trilinear ? 1u << 30 : 0) | (m_SharpMips ? 1u << 31 : 0)
+        | 1u; // never 0: an empty slot's
+    for (int32_t i = 0; i < M_PAGE_HDR_SLOTS; i++) {
+        if (m_PageHdr[i].key == key && m_PageHdr[i].gen == m_HeaderGen
+            && m_PageHdr[i].count == m_Pages.count) {
+            *count = m_PageHdr[i].count;
+            return m_PageHdr[i].hdr;
+        }
+    }
+    const int32_t slot = m_PageHdrNext;
+    m_PageHdrNext = (m_PageHdrNext + 1) % M_PAGE_HDR_SLOTS;
+    const int32_t keep = m_Page;
+    for (int32_t p = 0; p < m_Pages.count; p++) {
+        m_Page = M_KeptPage(p);
+        M_CachedHeader(&m_PageHdr[slot].hdr[p]);
+    }
+    m_Page = keep;
+    m_PageHdr[slot].key = key;
+    m_PageHdr[slot].gen = m_HeaderGen;
+    m_PageHdr[slot].count = m_Pages.count;
+    *count = m_Pages.count;
+    return m_PageHdr[slot].hdr;
+}
+
+void DC_PVR_EndRunAt(
+    const size_t bytes, const int32_t polys, const bool header,
+    const int32_t last_page)
+{
+    const int32_t last = M_KeptPage(last_page);
+    if (polys <= 0) {
+        // Nothing went out: the list keeps what it had, the state is the
+        // last page's.
+        m_StateDirty |= m_Page != last;
+        m_Page = last;
+        return;
+    }
+    // The run's first header (its first page's), then what the run put:
+    // the list's state is the last page's.
+    DC_PVR_EndRun(bytes, polys, header);
+    if (last != m_Page) {
+        m_Page = last;
+        M_LIST *const list = m_Current;
+        list->page = m_Page;
+        list->sharp = M_IsSharp();
+    }
 }
 
 void DC_PVR_EndRun(const size_t bytes, const int32_t polys, const bool header)

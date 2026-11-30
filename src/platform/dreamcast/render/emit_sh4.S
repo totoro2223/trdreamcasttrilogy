@@ -37,6 +37,8 @@
 !   56 out 60 space 64 page_id 68 cull 72 sargb 76 cel_out | 80 used
 !   84 written 88 polys 92 cel_end | 96 cel_dark 100 sq_delta
 !  104 face_lights 108 face_light_count 112 eargb
+!  116 run_headers 120 run_header_count (see page_turn)
+!  124 batcher 128 bind 132 near (C only: M_EmitRunFast)
 
 ! Probe builds count the faces left out (g_DC_EmitCull[\idx]); r0, r1 are free.
     .macro COUNT idx, pool
@@ -440,6 +442,15 @@ EMIT_ENTRY:
     shll8   r3                      ! 0xF0000000
     mov     #0,r1
     mov.l   r1,@(4,r15)
+    ! The headers of each page (slots 40 and 44, the cel's shaded colours:
+    ! page_turn takes them only with no cel copies to make).
+    mov.l   @(0,r15),r1
+    mov     #116,r0
+    mov.l   @(r0,r1),r4
+    mov.l   r4,@(40,r15)
+    mov     #120,r0
+    mov.l   @(r0,r1),r4
+    mov.l   r4,@(44,r15)
 
     bra     loop                    ! the setup's end; the exits below are
     nop                             ! short hops for the not-taken tests
@@ -448,6 +459,9 @@ done_t:
     nop
 tri_t:
     bra     tri
+    nop
+turn_t:
+    bra     page_turn
     nop
 loop:
     mov     #3,r0
@@ -458,7 +472,7 @@ loop:
     mov.b   @(r0,r10),r1            ! the page of its first corner
     mov.l   @(12,r15),r5
     cmp/eq  r5,r1
-    bf      done_t                  ! the page changed
+    bf      turn_t                  ! the page changed: its header, and on
     mov     #6,r0
     cmp/ge  r0,r7
     bf      tri_t                   ! under six corners: a triangle
@@ -600,7 +614,60 @@ tri_tail:
     .align 2
 .Lcull_t:
     .long   _g_DC_EmitCull
+! A change of page (r1 the new one, as its byte reads): its header
+! (run_headers, kept in slot 40, run_header_count in 44; DC_PVR_PageHeaders) put
+! where the next face goes, the page taken as the run's from there, and on.
+! With no table, a page outside it, or no room for the header and a quad
+! after it: the C code's, as before (done).
+page_turn:
+    mov.l   @(36,r15),r0            ! cel copies (slot 40 a colour): not here
+    tst     r0,r0
+    bf      done
+    mov.l   @(40,r15),r5
+    tst     r5,r5
+    bt      done
+    mov.l   @(60,r15),r0            ! through the store queues: not here
+    tst     r0,r0
+    bf      done
+    cmp/pz  r1
+    bf      done
+    mov.l   @(44,r15),r0
+    cmp/gt  r1,r0                   ! count > page
+    bf      done
+    mov     #80,r0
+    add     r0,r0                   ! 160 bytes: the header and a quad
+    cmp/ge  r0,r12
+    bf      done
+    mov.l   r1,@(12,r15)            ! the run's page from here on
+    shll2   r1
+    shll2   r1
+    shll    r1                      ! 32 bytes a header
+    add     r1,r5
+    mov.l   @r5+,r0
+    mov.l   r0,@(0,r11)
+    mov.l   @r5+,r0
+    mov.l   r0,@(4,r11)
+    mov.l   @r5+,r0
+    mov.l   r0,@(8,r11)
+    mov.l   @r5+,r0
+    mov.l   r0,@(12,r11)
+    mov.l   @r5+,r0
+    mov.l   r0,@(16,r11)
+    mov.l   @r5+,r0
+    mov.l   r0,@(20,r11)
+    mov.l   @r5+,r0
+    mov.l   r0,@(24,r11)
+    mov.l   @r5,r0
+    mov.l   r0,@(28,r11)
+    add     #32,r11
+    add     #-32,r12
+    bra     loop
+    nop
 done:
+    mov.l   @(0,r15),r4             ! the page it ended on, back in page_id
+    mov.l   @(12,r15),r1
+    add     #64,r4
+    mov.l   r1,@r4
     mov.l   @(0,r15),r4
     mov.l   @(36,r4),r1             ! indices at the start
     sub     r7,r1                   ! used: those at the start less those left
