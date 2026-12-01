@@ -92,6 +92,7 @@ dc_sources = files(
   'render/compositor.c',
   'render/debug_boxes.c',
   'render/emit_sh4.S',
+  'render/near_sh4.S',
   'render/emit_map_sh4.S',
   'render/nat_sh4.S',
   'render/particles_sh4.S',

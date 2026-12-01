@@ -661,6 +661,12 @@ typedef struct MESH_BATCHER {
     SCENE_SOURCE source;
     VECTOR *bindings; // M_BINDING *
     M_BINDING *map;
+    // The bindings last found (M_GetBinding), by the mesh's address: most
+    // lookups of a frame are the same few meshes again.
+    struct {
+        const OUTPUT_MESH *mesh;
+        struct M_BINDING *bind;
+    } bind_cache[64];
     VECTOR *staged[SCENE_PASS_COUNT];
     // Per staged instance: its index among the casters, or -1 (int16_t).
     VECTOR *casters[SCENE_PASS_COUNT];
@@ -1014,8 +1020,17 @@ static inline uint32_t M_LerpARGB(
 static M_BINDING *M_GetBinding(
     const MESH_BATCHER *const batcher, const OUTPUT_MESH *const mesh)
 {
+    MESH_BATCHER *const b = (MESH_BATCHER *)batcher;
+    const uint32_t slot = ((uintptr_t)mesh >> 4) & 63;
+    if (b->bind_cache[slot].mesh == mesh) {
+        return b->bind_cache[slot].bind;
+    }
     M_BINDING *bind = nullptr;
     HASH_FIND_PTR(batcher->map, &mesh, bind);
+    if (bind != nullptr) {
+        b->bind_cache[slot].mesh = mesh;
+        b->bind_cache[slot].bind = bind;
+    }
     return bind;
 }
 
@@ -8766,6 +8781,107 @@ static void M_VerifyEnd(
 // the bytes it wrote (0 for none: turned away or all behind), or -1 to leave
 // it to the C code after the run (no room for four corners). The cut is the
 // C code's own (M_EmitNear), the corners of a native batch scattered first.
+// What near_sh4.S's dc_near_cut reads (offsets as it has them).
+typedef struct {
+    const M_XVERT *xverts;
+    const uint16_t *uv;
+    const uint32_t *oargb;
+    int32_t cull;
+    float near_z;
+    float inv_near;
+    float proj_x;
+    float proj_y;
+    float proj_xy;
+    float center_x;
+    float center_y;
+    float screen_scale;
+    float depth_lo;
+    float depth_scale;
+    float bias;
+    float uv_scale;
+    float k256;
+    float half;
+} DC_NEAR_CTX;
+_Static_assert(offsetof(DC_NEAR_CTX, cull) == 12, "near_sh4.S");
+_Static_assert(offsetof(DC_NEAR_CTX, proj_xy) == 32, "near_sh4.S");
+_Static_assert(offsetof(DC_NEAR_CTX, bias) == 56, "near_sh4.S");
+_Static_assert(offsetof(DC_NEAR_CTX, half) == 68, "near_sh4.S");
+extern int32_t dc_near_cut(
+    const DC_NEAR_CTX *ctx, const OUTPUT_MESH_INDEX *idx, pvr_vertex_t *out);
+
+// M_EmitNear for a run's face through the assembly: perspective, the plain
+// pass (no cel copies nor face lights in a run). Returns the corners, or -1
+// for the C code.
+static int32_t M_NearAsm(
+    const MESH_BATCHER *const batcher, const M_BINDING *const bind,
+    const OUTPUT_MESH_INDEX *const idx, pvr_vertex_t *const out)
+{
+    if ((g_DC_AsmOff4 & 524288) != 0 || m_Frame.ortho
+        || m_Frame.emit != M_EMIT_PLAIN) {
+        return -1;
+    }
+    const DC_NEAR_CTX ctx = {
+        .xverts = batcher->xverts,
+        .uv = bind->uv,
+        .oargb = batcher->oargb_used ? batcher->oargb : nullptr,
+        .cull = m_Frame.cull ? 1 : 0,
+        .near_z = m_Frame.near_z,
+        .inv_near = 1.0f / m_Frame.near_z,
+        .proj_x = m_Frame.proj_x,
+        .proj_y = m_Frame.proj_y,
+        .proj_xy = m_Frame.proj_x * m_Frame.proj_y,
+        .center_x = m_Frame.center_x,
+        .center_y = m_Frame.center_y,
+        .screen_scale = m_Frame.screen_scale,
+        .depth_lo = m_Frame.depth.lo,
+        .depth_scale = m_Frame.depth.scale,
+        .bias = m_DepthBias,
+        .uv_scale = 1.0f / M_UV_ONE,
+        .k256 = 256.0f,
+        .half = 0.5f,
+    };
+    const int32_t n = dc_near_cut(&ctx, idx, out);
+#if defined(TRX_DC_STRICT)
+    // The C code's own cut alongside: same corners, the floats within
+    // rounding (the C code fuses multiply-adds), the rest alike.
+    pvr_vertex_t ref[4];
+    const int32_t rn = M_EmitNear((MESH_BATCHER *)batcher, bind, idx, ref);
+    static uint32_t checked;
+    static uint32_t bad;
+    checked++;
+    bool same = rn == n;
+    for (int32_t k = 0; same && k < n; k++) {
+        const float *const a = &out[k].x;
+        const float *const b = &ref[k].x;
+        for (int32_t f = 0; f < 5; f++) {
+            const float d = fabsf(a[f] - b[f]);
+            if (d > 0.01f + fabsf(b[f]) * 1e-4f) {
+                same = false;
+            }
+        }
+        same = same && out[k].flags == ref[k].flags
+            && out[k].oargb == ref[k].oargb;
+        // Colours from a lerp of t: one step of rounding apart at most.
+        for (int32_t s = 0; same && s < 32; s += 8) {
+            const int32_t ca = (int32_t)((out[k].argb >> s) & 0xFF);
+            const int32_t cb = (int32_t)((ref[k].argb >> s) & 0xFF);
+            same = abs(ca - cb) <= 2;
+        }
+    }
+    if (!same && bad++ < 8) {
+        LOG_WARNING(
+            "[near-verify] MISMATCH asm %d c %d (%u of %u)", (int)n, (int)rn,
+            (unsigned)bad, (unsigned)checked);
+    }
+    if ((checked & 4095) == 0) {
+        LOG_INFO(
+            "[near-verify] %u cuts checked, %u mismatched", (unsigned)checked,
+            (unsigned)bad);
+    }
+#endif
+    return n;
+}
+
 static int32_t M_RunNear(
     void *const run_ptr, const OUTPUT_MESH_INDEX *const idx, uint8_t *const out,
     const int32_t room)
@@ -8783,7 +8899,10 @@ static int32_t M_RunNear(
         != 0) {
         return 0;
     }
-    const int32_t n = M_EmitNear(batcher, run->bind, idx, (pvr_vertex_t *)out);
+    int32_t n = M_NearAsm(batcher, run->bind, idx, (pvr_vertex_t *)out);
+    if (n < 0) {
+        n = M_EmitNear(batcher, run->bind, idx, (pvr_vertex_t *)out);
+    }
     return n * (int32_t)sizeof(pvr_vertex_t);
 }
 
@@ -13960,6 +14079,10 @@ void MeshBatcher_RemoveMesh(MESH_BATCHER *const batcher, OUTPUT_MESH *const mesh
     }
     M_PoseForget(bind);
     Vector_Remove(batcher->bindings, &bind);
+    const uint32_t slot = ((uintptr_t)mesh >> 4) & 63;
+    if (batcher->bind_cache[slot].mesh == mesh) {
+        batcher->bind_cache[slot].mesh = nullptr;
+    }
     HASH_DEL(batcher->map, bind);
     Memory_Free(bind);
 }
